@@ -2,12 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { Filter, Search, SlidersHorizontal, X } from 'lucide-react';
 import {
   CATEGORIES,
-  CATEGORY_MAP,
   filterProducts,
   sortProducts,
 } from '../services/catalogLogic';
 import type {
   AppRoute,
+  CategoryInfo,
   CategorySlug,
   Product,
   ProductSize,
@@ -17,6 +17,7 @@ import { ProductCard } from './ProductCard';
 
 interface CatalogPageProps {
   products: Product[];
+  categories?: CategoryInfo[];
   wishlistIds: string[];
   initialCategory?: CategorySlug | 'all';
   collection?: 'new' | 'best';
@@ -26,6 +27,7 @@ interface CatalogPageProps {
   onToggleWishlist: (productId: string) => void;
   onAddToBag: (params: {
     productId: string;
+    variantId?: number;
     size: ProductSize;
     colorName: string;
     colorHex: string;
@@ -43,6 +45,7 @@ const PRICE_RANGES = [
 
 export const CatalogPage: React.FC<CatalogPageProps> = ({
   products,
+  categories = CATEGORIES,
   wishlistIds,
   initialCategory = 'all',
   collection,
@@ -59,9 +62,10 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const activeCategoryInfo =
-    initialCategory !== 'all' ? CATEGORY_MAP[initialCategory] : null;
+    initialCategory !== 'all'
+      ? categories.find((c) => c.slug === initialCategory) ?? null
+      : null;
 
-  // Derive distinct available color names from active products
   const availableColors = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of products) {
@@ -79,19 +83,24 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     PRICE_RANGES.find((r) => r.id === priceRangeId) ?? PRICE_RANGES[0];
 
   const filteredProducts = useMemo(() => {
-    const filtered = filterProducts(products, {
-      category: initialCategory,
-      query: searchQuery,
-      sizes: selectedSizes,
-      colors: selectedColors,
-      minPrice: activePriceRange.min,
-      maxPrice: activePriceRange.max,
-      onlyNewArrivals: collection === 'new',
-      onlyBestSellers: collection === 'best',
-    });
+    const filtered = filterProducts(
+      products,
+      {
+        category: initialCategory,
+        query: searchQuery,
+        sizes: selectedSizes,
+        colors: selectedColors,
+        minPrice: activePriceRange.min,
+        maxPrice: activePriceRange.max,
+        onlyNewArrivals: collection === 'new',
+        onlyBestSellers: collection === 'best',
+      },
+      categories
+    );
     return sortProducts(filtered, sortBy);
   }, [
     products,
+    categories,
     initialCategory,
     searchQuery,
     selectedSizes,
@@ -149,11 +158,10 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     ? 'Fresh silhouettes, breathable cottons, and newly launched colors.'
     : collection === 'best'
     ? 'Customer favourites crafted for comfort and effortless style.'
-    : 'Browse all nine STARLITES CLOTHING categories tailored for everyday shine.';
+    : 'Browse all STARLITES CLOTHING categories tailored for everyday shine.';
 
   const FilterPanel = (
     <div className="space-y-6">
-      {/* Categories */}
       <div>
         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#5A0D3F] mb-3">
           Category
@@ -170,7 +178,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           >
             All Categories
           </button>
-          {CATEGORIES.map((cat) => (
+          {categories.map((cat) => (
             <button
               key={cat.slug}
               type="button"
@@ -187,7 +195,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         </div>
       </div>
 
-      {/* Size Filter */}
       <div className="pt-5 border-t border-[#EFE3E9]">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#5A0D3F] mb-3">
           Size
@@ -213,7 +220,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         </div>
       </div>
 
-      {/* Price Range Filter */}
       <div className="pt-5 border-t border-[#EFE3E9]">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#5A0D3F] mb-3">
           Price Range
@@ -239,7 +245,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         </div>
       </div>
 
-      {/* Color Filter */}
       {availableColors.length > 0 && (
         <div className="pt-5 border-t border-[#EFE3E9]">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-[#5A0D3F] mb-3">
@@ -285,7 +290,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
 
   return (
     <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-      {/* Category Header Banner */}
       <div className="rounded-3xl bg-gradient-to-r from-[#F9EDF2] via-[#FDFBF9] to-[#F5E4EC] border border-[#EFE3E9] px-6 py-7 sm:px-9 sm:py-9 mb-8">
         <nav aria-label="Breadcrumb" className="text-xs text-[#7A5B6B] mb-2">
           <button
@@ -322,7 +326,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         </div>
       </div>
 
-      {/* Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6 pb-4 border-b border-[#EFE3E9]">
         <div className="flex items-center gap-3">
           <button
@@ -359,7 +362,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Desktop Sidebar Filters */}
         <aside className="hidden lg:block lg:col-span-3">
           <div className="sticky top-36 rounded-2xl bg-white p-5 border border-[#EFE3E9]">
             <div className="flex items-center gap-2 pb-4 mb-4 border-b border-[#F4EAEF]">
@@ -372,7 +374,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           </div>
         </aside>
 
-        {/* Product Grid */}
         <div className="lg:col-span-9">
           {filteredProducts.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
@@ -410,7 +411,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 >
                   View All Products
                 </button>
-                {CATEGORIES.slice(0, 4).map((cat) => (
+                {categories.slice(0, 4).map((cat) => (
                   <button
                     key={cat.slug}
                     type="button"
@@ -429,7 +430,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         </div>
       </div>
 
-      {/* Mobile Filter Drawer */}
       {mobileFiltersOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div

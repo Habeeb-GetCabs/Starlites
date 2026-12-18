@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, Instagram, Mail, MapPin, Phone } from 'lucide-react';
-import type { AppRoute } from '../types/store';
+import { formatINR, FREE_SHIPPING_THRESHOLD_INR, STANDARD_SHIPPING_FEE_INR } from '../services/pricingLogic';
+import type { AppRoute, StoreSettings } from '../types/store';
 import { ResolvedImage } from './ResolvedImage';
 import { StarlitesLogo } from './StarlitesLogo';
 
@@ -15,6 +16,7 @@ interface InfoPagesProps {
     | 'terms'
     | 'faq'
     | 'contact';
+  settings?: StoreSettings;
   onNavigate: (route: AppRoute) => void;
 }
 
@@ -27,7 +29,13 @@ const SIZE_CHART_ROWS = [
   { size: 'XXL', bust: '42"', waist: '36"', hip: '45"' },
 ];
 
-export const InfoPages: React.FC<InfoPagesProps> = ({ page, onNavigate }) => {
+export const InfoPages: React.FC<InfoPagesProps> = ({ page, settings, onNavigate }) => {
+  const supportPhone = settings?.supportPhone || '8807732182';
+  const supportEmail = settings?.supportEmail || 'starlitesclothing@gmail.com';
+  const address = settings?.businessAddress || 'E-Pudur, Tiruchirappalli, Tamil Nadu, India';
+  const freeThreshold = settings?.freeShippingThreshold ?? FREE_SHIPPING_THRESHOLD_INR;
+  const flatShipping = settings?.flatShippingFee ?? STANDARD_SHIPPING_FEE_INR;
+
   return (
     <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 py-10 sm:py-12">
       <button
@@ -53,7 +61,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ page, onNavigate }) => {
             />
           </div>
           <p className="text-sm sm:text-base leading-relaxed text-[#3D162D]">
-            Guided by Managing Director <strong>Nandhini Devi</strong> in E-Pudur, Tiruchirappalli,
+            Guided by Managing Director <strong>Nandhini Devi</strong> in {address},
             STARLITES CLOTHING was born from a simple promise: <em>Fashion for every version of
             you.</em> Whether you are stepping into college, working through a busy weekday, resting
             at home, or celebrating motherhood, you deserve clothing that breathes with Indian
@@ -120,7 +128,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ page, onNavigate }) => {
         <div className="rounded-3xl bg-white p-7 sm:p-10 border border-[#EFE3E9] space-y-4">
           <h1 className="font-serif text-3xl font-semibold text-[#5A0D3F]">
             {page === 'shipping' && 'Shipping Policy'}
-            {page === 'returns' && 'Returns & Refunds'}
+            {page === 'returns' && 'Cancellation & Returns Policy'}
             {page === 'faq' && 'Frequently Asked Questions'}
             {page === 'privacy' && 'Privacy Policy'}
             {page === 'terms' && 'Terms & Conditions'}
@@ -128,27 +136,64 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ page, onNavigate }) => {
           <div className="space-y-3 text-sm leading-relaxed text-[#3D162D]">
             {page === 'shipping' && (
               <>
-                <p>Orders above ₹999 qualify for complimentary shipping across India. Orders under ₹999 carry a flat ₹79 standard shipping fee.</p>
-                <p>Dispatches are prepared from our studio in E-Pudur, Tiruchirappalli within 24–48 business hours.</p>
+                <p>
+                  {freeThreshold === 0
+                    ? 'All orders qualify for complimentary standard shipping across India.'
+                    : `Orders above ${formatINR(freeThreshold)} qualify for complimentary standard shipping across India. Orders below ${formatINR(freeThreshold)} carry a flat ${formatINR(flatShipping)} shipping charge.`}
+                </p>
+                <p>
+                  Orders are inspected and dispatched from our studio in {address} within 24–48 business hours. Courier tracking numbers are updated in your Orders page and can be shared on WhatsApp.
+                </p>
               </>
             )}
             {page === 'returns' && (
               <>
-                <p>We offer a 7-day hassle-free size exchange or return on unworn garments with original tags intact (excluding innerwear for hygiene reasons).</p>
-                <p>Reach us on +91 8807732182 or email starlitesclothing@gmail.com to initiate an exchange.</p>
+                <p>
+                  <strong>Order Cancellation:</strong> Pending orders that have not yet been confirmed or packed can be cancelled directly from your Orders page or by contacting us on WhatsApp at +91 {supportPhone}.
+                </p>
+                <p>
+                  <strong>7-Day Exchanges &amp; Returns:</strong> We offer a 7-day size exchange or return on unworn, unwashed garments with original tags intact (excluding innerwear for hygiene reasons).
+                </p>
+                <p>
+                  For online Razorpay payments on cancelled or approved return orders, refunds are processed back to the original payment source within 5–7 business days. Reach us at {supportEmail} or +91 {supportPhone} to raise a request.
+                </p>
               </>
             )}
             {page === 'faq' && (
               <>
-                <p><strong>What sizes do you carry?</strong> Most tops, sets, nightwear, and dresses range from XS / S up to XXL, plus Free Size options.</p>
-                <p><strong>How do I inquire about bulk or boutique orders?</strong> Call or WhatsApp our Tiruchirappalli studio directly at 8807732182.</p>
+                <p>
+                  <strong>What sizes do you carry?</strong> Most tops, sets, nightwear, and dresses range from XS / S up to XXL (with select 3XL &amp; Free Size options). Live stock per size and colour is shown on every product page.
+                </p>
+                <p>
+                  <strong>What payment methods are accepted?</strong> You can pay online via Razorpay (UPI, Cards, NetBanking), choose Cash on Delivery (COD), or pay via Manual UPI with WhatsApp confirmation.
+                </p>
+                <p>
+                  <strong>How do I inquire about bulk or boutique orders?</strong> Call or WhatsApp our studio directly at +91 {supportPhone}.
+                </p>
               </>
             )}
             {page === 'privacy' && (
-              <p>In this frontend storefront preview, cart, wishlist, and catalog drafts are stored locally in your browser (localStorage and IndexedDB) and are never transmitted to external servers.</p>
+              <>
+                <p>
+                  STARLITES CLOTHING collects only the contact, shipping address, and order details necessary to fulfill your purchases, provide customer support, and send courier tracking updates.
+                </p>
+                <p>
+                  Customer accounts sign in securely via Firebase Authentication. Online payments are processed over encrypted Razorpay Checkout sessions; we never store your card numbers, CVV, or UPI PINs on our servers.
+                </p>
+                <p>
+                  To request removal or correction of your order contact records, email {supportEmail}.
+                </p>
+              </>
             )}
             {page === 'terms' && (
-              <p>All product descriptions, prices in INR (₹), and promotional previews displayed on this STARLITES CLOTHING storefront are subject to stock availability.</p>
+              <>
+                <p>
+                  All garment listings, variant stock quantities, coupon promotions, and prices in Indian Rupees (INR ₹) are subject to real-time inventory availability.
+                </p>
+                <p>
+                  During online checkout, variant inventory is temporarily reserved for 15 minutes while payment is completed. Orders are confirmed upon COD placement or trusted server-side Razorpay signature verification.
+                </p>
+              </>
             )}
           </div>
         </div>
@@ -168,21 +213,21 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ page, onNavigate }) => {
                 <Phone className="h-4 w-4" />
                 <span>Phone &amp; WhatsApp</span>
               </div>
-              <p className="tabular-nums text-[#2A1121]">+91 8807732182</p>
+              <p className="tabular-nums text-[#2A1121]">+91 {supportPhone}</p>
             </div>
             <div className="rounded-2xl bg-[#FAF3F6] p-5 space-y-2">
               <div className="flex items-center gap-2 font-semibold text-[#5A0D3F]">
                 <Mail className="h-4 w-4" />
                 <span>Email</span>
               </div>
-              <p className="text-[#2A1121]">starlitesclothing@gmail.com</p>
+              <p className="text-[#2A1121]">{supportEmail}</p>
             </div>
             <div className="rounded-2xl bg-[#FAF3F6] p-5 space-y-2">
               <div className="flex items-center gap-2 font-semibold text-[#5A0D3F]">
                 <MapPin className="h-4 w-4" />
                 <span>Studio Address</span>
               </div>
-              <p className="text-[#2A1121]">E-Pudur, Tiruchirappalli, Tamil Nadu, India</p>
+              <p className="text-[#2A1121]">{address}</p>
             </div>
             <div className="rounded-2xl bg-[#FAF3F6] p-5 space-y-2">
               <div className="flex items-center gap-2 font-semibold text-[#5A0D3F]">

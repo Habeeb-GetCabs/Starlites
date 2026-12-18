@@ -11,6 +11,8 @@ import { InfoPages } from './components/InfoPages';
 import { OrdersPage } from './components/OrdersPage';
 import { ProductDetailsPage } from './components/ProductDetailsPage';
 import { WishlistDrawer } from './components/WishlistDrawer';
+import { SEED_PRODUCTS } from './data/seedProducts';
+import { fetchStorefrontBundle } from './services/apiClient';
 import { subscribeToAuthState, type AuthSessionState } from './services/authService';
 import {
   addItemToCart,
@@ -19,36 +21,65 @@ import {
   updateCartItemQty,
 } from './services/cartLogic';
 import { loadCart, saveCart } from './services/cartService';
-import {
-  loadProducts,
-  removeProductById,
-  resetCatalogToDefaults,
-  subscribeProducts,
-  upsertProduct,
-} from './services/productService';
+import { CATEGORIES, getCategoryLabel } from './services/catalogLogic';
 import { loadWishlist, saveWishlist } from './services/wishlistService';
-import type { AppRoute, CartItem, Product, ProductSize } from './types/store';
+import type {
+  AppRoute,
+  Banner,
+  CartItem,
+  CategoryInfo,
+  Product,
+  ProductSize,
+  StoreSettings,
+} from './types/store';
 
-function parseRouteFromHash(): AppRoute {
-  const raw = window.location.hash.replace(/^#/, '');
-  if (!raw || raw === '/') return { view: 'home' };
-  if (raw === '/admin') return { view: 'admin' };
-  if (raw === '/checkout') return { view: 'checkout' };
-  if (raw === '/orders') return { view: 'orders' };
-  if (raw.startsWith('/orders/')) {
-    return { view: 'orders', orderCode: decodeURIComponent(raw.slice('/orders/'.length)) };
+const DEFAULT_SETTINGS: StoreSettings = {
+  id: 'default',
+  storeName: 'STARLITES CLOTHING',
+  tagline: 'Together We Shine · Fashion for Every Version of You',
+  supportEmail: 'starlitesclothing@gmail.com',
+  supportPhone: '8807732182',
+  whatsappNumber: '918807732182',
+  whatsappNotificationsEnabled: true,
+  businessAddress: 'E-Pudur, Tiruchirappalli, Tamil Nadu, India',
+  flatShippingFee: 79,
+  freeShippingThreshold: 999,
+  taxEnabled: false,
+  taxRatePercent: 0,
+  upiQrEnabled: true,
+  upiQrImageUrl: '',
+  upiIdEnabled: true,
+  upiId: '',
+  bankTransferEnabled: true,
+  bankAccountName: 'STARLITES CLOTHING',
+  bankName: '',
+  bankAccountNumber: '',
+  bankIfscCode: '',
+  bankBranch: '',
+  codEnabled: true,
+  razorpayEnabled: true,
+  announcementText:
+    'New Arrivals Are Here | Flat 10% Off First Order: SHINE10 | Free Shipping Above ₹999',
+  razorpayConfigured: false,
+};
+
+function parseRouteString(rawPath: string): AppRoute {
+  const cleaned = rawPath.replace(/^#/, '');
+  if (!cleaned || cleaned === '/') return { view: 'home' };
+  if (cleaned === '/admin') return { view: 'admin' };
+  if (cleaned === '/checkout') return { view: 'checkout' };
+  if (cleaned === '/orders') return { view: 'orders' };
+  if (cleaned.startsWith('/orders/')) {
+    return { view: 'orders', orderCode: decodeURIComponent(cleaned.slice('/orders/'.length)) };
   }
-  if (raw.startsWith('/product/')) {
-    return { view: 'product', productId: decodeURIComponent(raw.slice('/product/'.length)) };
+  if (cleaned.startsWith('/product/')) {
+    return { view: 'product', productId: decodeURIComponent(cleaned.slice('/product/'.length)) };
   }
-  if (raw.startsWith('/category/')) {
-    const slug = raw.slice('/category/'.length) as AppRoute extends { category?: infer C }
-      ? NonNullable<C>
-      : never;
-    return { view: 'shop', category: slug };
+  if (cleaned.startsWith('/category/')) {
+    return { view: 'shop', category: decodeURIComponent(cleaned.slice('/category/'.length)) };
   }
-  if (raw.startsWith('/shop')) {
-    const [, queryPart] = raw.split('?');
+  if (cleaned.startsWith('/shop')) {
+    const [, queryPart] = cleaned.split('?');
     const params = new URLSearchParams(queryPart ?? '');
     const collection = params.get('collection');
     const q = params.get('q') ?? undefined;
@@ -59,9 +90,20 @@ function parseRouteFromHash(): AppRoute {
       query: q,
     };
   }
-  if (raw.startsWith('/info/')) {
-    const page = raw.slice('/info/'.length) as Extract<AppRoute, { view: 'info' }>['page'];
+  if (cleaned.startsWith('/info/')) {
+    const page = cleaned.slice('/info/'.length) as Extract<AppRoute, { view: 'info' }>['page'];
     return { view: 'info', page };
+  }
+  return { view: 'home' };
+}
+
+function getInitialRoute(): AppRoute {
+  if (window.location.hash && window.location.hash !== '#/' && window.location.hash !== '#') {
+    return parseRouteString(window.location.hash);
+  }
+  const pathname = window.location.pathname;
+  if (pathname && pathname !== '/') {
+    return parseRouteString(`${pathname}${window.location.search}`);
   }
   return { view: 'home' };
 }
@@ -100,49 +142,56 @@ export default function App() {
     isAdmin: false,
     profile: null,
   });
-  const [products, setProducts] = useState<Product[]>(() => loadProducts());
-  const [isCloudCatalog, setIsCloudCatalog] = useState(false);
+
+  const [products, setProducts] = useState<Product[]>(() => SEED_PRODUCTS);
+  const [categories, setCategories] = useState<CategoryInfo[]>(() => CATEGORIES);
+  const [banners, setBanners] = useState<Banner[]>([]);
+  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
+
   const [cartItems, setCartItems] = useState<CartItem[]>(() => loadCart());
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => loadWishlist());
-  const [route, setRoute] = useState<AppRoute>(() => {
-    if (window.location.pathname === '/admin') return { view: 'admin' };
-    return parseRouteFromHash();
-  });
+  const [route, setRoute] = useState<AppRoute>(() => getInitialRoute());
 
   const [cartOpen, setCartOpen] = useState(false);
   const [wishlistOpen, setWishlistOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
 
-  // Firebase Authentication listener
+  const refreshStorefront = useCallback(async () => {
+    try {
+      const bundle = await fetchStorefrontBundle();
+      if (bundle.products.length > 0) {
+        setProducts(bundle.products);
+      }
+      if (bundle.categories.length > 0) {
+        setCategories(bundle.categories);
+      }
+      setBanners(bundle.banners);
+      setSettings(bundle.settings);
+    } catch {
+      // Keep initial fallback seed if transient network failure occurs
+    }
+  }, []);
+
   useEffect(() => {
     return subscribeToAuthState(setAuthState);
   }, []);
 
-  // Firestore real-time product catalog sync
   useEffect(() => {
-    if (!authState.ready) return;
-    return subscribeProducts(
-      authState.isAdmin,
-      (cloudProducts, fromCloud) => {
-        setProducts(cloudProducts);
-        setIsCloudCatalog(fromCloud);
-      },
-      () => {
-        // Keep cached/seed products if offline
-      }
-    );
-  }, [authState.ready, authState.isAdmin]);
+    refreshStorefront();
+  }, [refreshStorefront]);
 
-  // Sync hash changes (browser back/forward)
   useEffect(() => {
-    const onHashChange = () => {
-      setRoute(parseRouteFromHash());
+    const syncRoute = () => {
+      setRoute(getInitialRoute());
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
   }, []);
 
-  // Persist cart & wishlist
   useEffect(() => {
     saveCart(cartItems);
   }, [cartItems]);
@@ -156,6 +205,71 @@ export default function App() {
     [products]
   );
 
+  // Dynamic SEO document.title and Product JSON-LD
+  useEffect(() => {
+    let title = `${settings.storeName} — Together We Shine | Women's Fashion`;
+    if (route.view === 'shop') {
+      const catName =
+        route.category && route.category !== 'all'
+          ? getCategoryLabel(route.category, categories)
+          : route.collection === 'new'
+          ? 'New Arrivals'
+          : route.collection === 'best'
+          ? 'Best Sellers'
+          : 'All Collections';
+      title = `${catName} | ${settings.storeName}`;
+    } else if (route.view === 'product') {
+      const prod = productsById[route.productId];
+      if (prod) title = `${prod.name} | ${settings.storeName}`;
+    } else if (route.view === 'checkout') {
+      title = `Checkout | ${settings.storeName}`;
+    } else if (route.view === 'orders') {
+      title = `Orders & Tracking | ${settings.storeName}`;
+    } else if (route.view === 'admin') {
+      title = `Store Admin | ${settings.storeName}`;
+    } else if (route.view === 'info') {
+      title = `${route.page.replace('-', ' ').toUpperCase()} | ${settings.storeName}`;
+    }
+    document.title = title;
+
+    const existingJsonLd = document.getElementById('dynamic-product-jsonld');
+    if (route.view === 'product' && productsById[route.productId]) {
+      const prod = productsById[route.productId]!;
+      const jsonLd = {
+        '@context': 'https://schema.org',
+        '@type': 'Product',
+        name: prod.name,
+        description: prod.description,
+        category: getCategoryLabel(prod.category, categories),
+        brand: {
+          '@type': 'Brand',
+          name: settings.storeName,
+        },
+        offers: {
+          '@type': 'Offer',
+          priceCurrency: 'INR',
+          price: prod.sellingPrice,
+          availability:
+            prod.status === 'active'
+              ? 'https://schema.org/InStock'
+              : 'https://schema.org/OutOfStock',
+        },
+      };
+      const el =
+        existingJsonLd ||
+        (() => {
+          const s = document.createElement('script');
+          s.id = 'dynamic-product-jsonld';
+          s.type = 'application/ld+json';
+          document.head.appendChild(s);
+          return s;
+        })();
+      el.textContent = JSON.stringify(jsonLd);
+    } else if (existingJsonLd) {
+      existingJsonLd.remove();
+    }
+  }, [route, productsById, categories, settings.storeName]);
+
   const totalCartItems = useMemo(
     () => cartItems.reduce((sum, item) => sum + item.quantity, 0),
     [cartItems]
@@ -164,7 +278,9 @@ export default function App() {
   const navigate = useCallback((nextRoute: AppRoute) => {
     setRoute(nextRoute);
     const nextHash = serializeRouteToHash(nextRoute);
-    if (window.location.hash !== nextHash) {
+    if (window.location.pathname !== '/' && window.location.pathname !== '') {
+      window.history.replaceState(null, '', `/${nextHash}`);
+    } else if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -184,6 +300,7 @@ export default function App() {
   const handleAddToBag = useCallback(
     (params: {
       productId: string;
+      variantId?: number;
       size: ProductSize;
       colorName: string;
       colorHex: string;
@@ -206,24 +323,14 @@ export default function App() {
     setCartItems([]);
   }, []);
 
-  const handleSaveProductLocal = useCallback((product: Product) => {
-    setProducts((prev) => upsertProduct(prev, product));
-  }, []);
-
-  const handleDeleteProductLocal = useCallback((productId: string) => {
-    setProducts((prev) => removeProductById(prev, productId));
-  }, []);
-
-  const handleResetCatalogLocal = useCallback(() => {
-    setProducts(resetCatalogToDefaults());
-  }, []);
-
   const currentSearchQuery = route.view === 'shop' ? route.query ?? '' : '';
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FDFBF9] text-[#2A1121]">
       <Header
         currentRoute={route}
+        categories={categories}
+        settings={settings}
         searchQuery={currentSearchQuery}
         wishlistCount={wishlistIds.length}
         cartCount={totalCartItems}
@@ -239,6 +346,9 @@ export default function App() {
         {route.view === 'home' && (
           <HomePage
             products={products}
+            categories={categories}
+            banners={banners}
+            settings={settings}
             wishlistIds={wishlistIds}
             onNavigate={navigate}
             onToggleWishlist={handleToggleWishlist}
@@ -249,6 +359,7 @@ export default function App() {
         {route.view === 'shop' && (
           <CatalogPage
             products={products}
+            categories={categories}
             wishlistIds={wishlistIds}
             initialCategory={route.category ?? 'all'}
             collection={route.collection}
@@ -264,6 +375,8 @@ export default function App() {
           <ProductDetailsPage
             product={productsById[route.productId]}
             allProducts={products}
+            categories={categories}
+            settings={settings}
             wishlistIds={wishlistIds}
             onNavigate={navigate}
             onToggleWishlist={handleToggleWishlist}
@@ -276,7 +389,9 @@ export default function App() {
             items={cartItems}
             productsById={productsById}
             authState={authState}
+            settings={settings}
             onClearCart={handleClearCart}
+            onRefreshStorefront={refreshStorefront}
             onNavigate={navigate}
           />
         )}
@@ -284,6 +399,7 @@ export default function App() {
         {route.view === 'orders' && (
           <OrdersPage
             authState={authState}
+            settings={settings}
             initialOrderCode={route.orderCode}
             onNavigate={navigate}
           />
@@ -291,25 +407,24 @@ export default function App() {
 
         {route.view === 'admin' && (
           <AdminPage
-            products={products}
-            isCloudCatalog={isCloudCatalog}
             authState={authState}
-            onSaveProductLocal={handleSaveProductLocal}
-            onDeleteProductLocal={handleDeleteProductLocal}
-            onResetCatalogLocal={handleResetCatalogLocal}
+            onRefreshStorefront={refreshStorefront}
             onNavigate={navigate}
           />
         )}
 
-        {route.view === 'info' && <InfoPages page={route.page} onNavigate={navigate} />}
+        {route.view === 'info' && (
+          <InfoPages page={route.page} settings={settings} onNavigate={navigate} />
+        )}
       </main>
 
-      <Footer onNavigate={navigate} />
+      <Footer categories={categories} settings={settings} onNavigate={navigate} />
 
       <CartDrawer
         open={cartOpen}
         items={cartItems}
         productsById={productsById}
+        settings={settings}
         onClose={() => setCartOpen(false)}
         onUpdateQty={handleUpdateCartQty}
         onRemoveItem={handleRemoveCartItem}

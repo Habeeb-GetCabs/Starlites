@@ -5,14 +5,17 @@ import {
   calculateCartTotals,
   formatINR,
   FREE_SHIPPING_THRESHOLD_INR,
+  getUnitPriceForCartItem,
+  STANDARD_SHIPPING_FEE_INR,
 } from '../services/pricingLogic';
-import type { CartItem, Product } from '../types/store';
+import type { CartItem, Product, StoreSettings } from '../types/store';
 import { ResolvedImage } from './ResolvedImage';
 
 interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
   productsById: Record<string, Product | undefined>;
+  settings?: StoreSettings;
   onClose: () => void;
   onUpdateQty: (key: string, delta: number) => void;
   onRemoveItem: (key: string) => void;
@@ -24,6 +27,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   open,
   items,
   productsById,
+  settings,
   onClose,
   onUpdateQty,
   onRemoveItem,
@@ -41,14 +45,28 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   if (!open) return null;
 
-  const totals = calculateCartTotals(items, productsById);
-  const progressPercent = Math.min(
-    100,
-    Math.round((totals.subtotal / FREE_SHIPPING_THRESHOLD_INR) * 100)
-  );
+  const freeThreshold = settings?.freeShippingThreshold ?? FREE_SHIPPING_THRESHOLD_INR;
+  const flatShipping = settings?.flatShippingFee ?? STANDARD_SHIPPING_FEE_INR;
+
+  const totals = calculateCartTotals(items, productsById, {
+    freeShippingThreshold: freeThreshold,
+    flatShippingFee: flatShipping,
+    taxEnabled: settings?.taxEnabled,
+    taxRatePercent: settings?.taxRatePercent,
+  });
+
+  const progressPercent =
+    freeThreshold <= 0
+      ? 100
+      : Math.min(100, Math.round((totals.subtotal / freeThreshold) * 100));
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Shopping Bag">
+    <div
+      className="fixed inset-0 z-50 flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Shopping Bag"
+    >
       <div
         className="fixed inset-0 bg-[#2A1121]/45 backdrop-blur-xs"
         onClick={onClose}
@@ -56,7 +74,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       />
 
       <div className="relative z-10 flex h-full w-full max-w-md flex-col bg-[#FDFBF9] shadow-2xl">
-        {/* Header */}
         <div className="flex items-center justify-between border-b border-[#EFE3E9] bg-white px-5 py-4">
           <div className="flex items-center gap-2.5">
             <ShoppingBag className="h-5 w-5 text-[#5A0D3F]" />
@@ -74,12 +91,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           </button>
         </div>
 
-        {/* Free Shipping Banner */}
         <div className="border-b border-[#EFE3E9] bg-[#FBF4F7] px-5 py-3">
           <div className="flex items-center gap-2 text-xs font-medium text-[#5A0D3F]">
             <Truck className="h-4 w-4 shrink-0 text-[#8C1D5E]" />
             {totals.totalItems === 0 ? (
-              <span>Free shipping across India on orders above ₹999</span>
+              <span>
+                {freeThreshold === 0
+                  ? 'Free shipping on all orders across India'
+                  : `Free shipping across India on orders above ${formatINR(freeThreshold)}`}
+              </span>
             ) : totals.qualifiesForFreeShipping ? (
               <span>You unlocked FREE shipping on this bag!</span>
             ) : (
@@ -99,7 +119,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           )}
         </div>
 
-        {/* Items List */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {items.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center py-12">
@@ -125,6 +144,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               const product = productsById[item.productId];
               if (!product) return null;
               const img = getPrimaryImage(product);
+              const unitPrice = getUnitPriceForCartItem(product, item);
 
               return (
                 <div
@@ -173,7 +193,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </div>
 
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#7A5B6B]">
-                      <span>Size: <strong className="text-[#2A1121]">{item.size}</strong></span>
+                      <span>
+                        Size: <strong className="text-[#2A1121]">{item.size}</strong>
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1">
                         <span
@@ -208,7 +230,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       </div>
 
                       <span className="text-sm font-bold text-[#5A0D3F] tabular-nums">
-                        {formatINR(product.sellingPrice * item.quantity)}
+                        {formatINR(unitPrice * item.quantity)}
                       </span>
                     </div>
                   </div>
@@ -218,7 +240,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           )}
         </div>
 
-        {/* Footer Totals */}
         {items.length > 0 && (
           <div className="border-t border-[#EFE3E9] bg-white px-5 py-4 space-y-3">
             <div className="space-y-1.5 text-sm">

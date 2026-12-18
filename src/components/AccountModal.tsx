@@ -4,12 +4,14 @@ import {
   LogIn,
   LogOut,
   Package,
+  Save,
   ShieldCheck,
   User,
   X,
 } from 'lucide-react';
 import {
   formatAuthErrorMessage,
+  saveUserDeliveryDefaults,
   signInWithGoogle,
   signOutUser,
   type AuthSessionState,
@@ -30,17 +32,32 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onNavigate,
 }) => {
   const [busy, setBusy] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [savedMsg, setSavedMsg] = useState('');
+
+  const [displayName, setDisplayName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [city, setCity] = useState('');
+  const [pincode, setPincode] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setErrorMsg('');
+    setSavedMsg('');
+    setDisplayName(authState.profile?.displayName || authState.user?.displayName || '');
+    setPhone(authState.profile?.phone || '');
+    setAddress(authState.profile?.defaultAddress || '');
+    setCity(authState.profile?.defaultCity || 'Tiruchirappalli, Tamil Nadu');
+    setPincode(authState.profile?.defaultPincode || '');
+
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  }, [open, onClose, authState.profile, authState.user]);
 
   if (!open) return null;
 
@@ -51,9 +68,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       await signInWithGoogle();
     } catch (err) {
       const formatted = formatAuthErrorMessage(err);
-      if (formatted) {
-        setErrorMsg(formatted);
-      }
+      if (formatted) setErrorMsg(formatted);
     } finally {
       setBusy(false);
     }
@@ -65,6 +80,27 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       await signOutUser();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveDefaults = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setErrorMsg('');
+    setSavedMsg('');
+    try {
+      await saveUserDeliveryDefaults({
+        displayName,
+        phone,
+        address,
+        city,
+        pincode,
+      });
+      setSavedMsg('Saved delivery address defaults.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile.');
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -83,7 +119,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         aria-hidden="true"
       />
 
-      <div className="relative z-10 w-full max-w-md rounded-3xl bg-[#FDFBF9] p-6 sm:p-7 border border-[#EFE3E9] shadow-2xl">
+      <div className="relative z-10 w-full max-w-md rounded-3xl bg-[#FDFBF9] p-6 sm:p-7 border border-[#EFE3E9] shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-4 border-b border-[#EFE3E9]">
           <div className="flex items-center gap-2.5">
             <User className="h-5 w-5 text-[#5A0D3F]" />
@@ -104,6 +140,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         {errorMsg && (
           <p className="mt-4 rounded-xl bg-[#FDF0F3] border border-[#E7B5C6] px-4 py-2.5 text-xs text-[#8C1D5E]">
             {errorMsg}
+          </p>
+        )}
+        {savedMsg && (
+          <p className="mt-4 rounded-xl bg-[#EEF7F1] border border-[#B5DAC3] px-4 py-2.5 text-xs text-[#21593A]">
+            {savedMsg}
           </p>
         )}
 
@@ -142,6 +183,58 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </button>
               </div>
             </div>
+
+            <form
+              onSubmit={handleSaveDefaults}
+              className="rounded-2xl bg-white p-4 border border-[#EFE3E9] space-y-2.5"
+            >
+              <p className="text-xs font-semibold text-[#5A0D3F]">Saved Delivery Defaults</p>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Full Name"
+                className="w-full rounded-xl border border-[#DFC9D4] bg-[#FDFBF9] px-3.5 py-2 text-xs focus:border-[#5A0D3F] focus:outline-none"
+              />
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="Mobile Number"
+                className="w-full rounded-xl border border-[#DFC9D4] bg-[#FDFBF9] px-3.5 py-2 text-xs tabular-nums focus:border-[#5A0D3F] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Street / Door Delivery Address"
+                className="w-full rounded-xl border border-[#DFC9D4] bg-[#FDFBF9] px-3.5 py-2 text-xs focus:border-[#5A0D3F] focus:outline-none"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="City & State"
+                  className="w-full rounded-xl border border-[#DFC9D4] bg-[#FDFBF9] px-3.5 py-2 text-xs focus:border-[#5A0D3F] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={pincode}
+                  onChange={(e) => setPincode(e.target.value)}
+                  placeholder="PIN Code"
+                  className="w-full rounded-xl border border-[#DFC9D4] bg-[#FDFBF9] px-3.5 py-2 text-xs tabular-nums focus:border-[#5A0D3F] focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-full border border-[#5A0D3F] py-2 text-xs font-semibold text-[#5A0D3F] hover:bg-[#F8EEF2]"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{savingProfile ? 'Saving...' : 'Save Delivery Defaults'}</span>
+              </button>
+            </form>
           </div>
         ) : (
           <div className="mt-5 space-y-4">

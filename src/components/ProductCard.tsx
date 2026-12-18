@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Heart, ShoppingBag } from 'lucide-react';
-import { getPrimaryImage } from '../services/catalogLogic';
+import {
+  getAvailableStockForSelection,
+  getPrimaryImage,
+  getVariantForSelection,
+  isProductPurchasable,
+} from '../services/catalogLogic';
 import { calculateDiscountPercent, formatINR } from '../services/pricingLogic';
 import type { Product, ProductSize } from '../types/store';
 import { ResolvedImage } from './ResolvedImage';
@@ -12,6 +17,7 @@ interface ProductCardProps {
   onToggleWishlist: (productId: string) => void;
   onAddToBag: (params: {
     productId: string;
+    variantId?: number;
     size: ProductSize;
     colorName: string;
     colorHex: string;
@@ -25,22 +31,48 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   onToggleWishlist,
   onAddToBag,
 }) => {
+  const defaultVariant =
+    product.variants?.find((v) => v.isActive && v.availableStock > 0) ?? null;
+
   const [selectedSize, setSelectedSize] = useState<ProductSize>(
-    product.sizes[1] ?? product.sizes[0] ?? 'M'
+    defaultVariant?.size ?? product.sizes[1] ?? product.sizes[0] ?? 'M'
   );
-  const [selectedColorIdx, setSelectedColorIdx] = useState(0);
+  const [selectedColorIdx, setSelectedColorIdx] = useState(() => {
+    if (!defaultVariant) return 0;
+    const idx = product.colors.findIndex(
+      (c) => c.name.toLowerCase() === defaultVariant.colorName.toLowerCase()
+    );
+    return idx >= 0 ? idx : 0;
+  });
   const [justAdded, setJustAdded] = useState(false);
 
+  useEffect(() => {
+    if (!product.sizes.includes(selectedSize) && product.sizes.length > 0) {
+      setSelectedSize(product.sizes[0]);
+    }
+  }, [product.sizes, selectedSize]);
+
   const primaryImage = getPrimaryImage(product);
-  const discountPercent = calculateDiscountPercent(
-    product.sellingPrice,
-    product.originalPrice
+  const activeColor = product.colors[selectedColorIdx] ??
+    product.colors[0] ?? {
+      name: 'Classic',
+      hex: '#5A0D3F',
+    };
+
+  const matchedVariant = getVariantForSelection(product, selectedSize, activeColor.name);
+  const effectivePrice =
+    matchedVariant?.priceOverride && matchedVariant.priceOverride > 0
+      ? matchedVariant.priceOverride
+      : product.sellingPrice;
+
+  const discountPercent = calculateDiscountPercent(effectivePrice, product.originalPrice);
+  const availableStock = getAvailableStockForSelection(
+    product,
+    selectedSize,
+    activeColor.name
   );
-  const activeColor = product.colors[selectedColorIdx] ?? {
-    name: 'Classic',
-    hex: '#5A0D3F',
-  };
-  const isOutOfStock = product.status === 'out_of_stock';
+  const productOutOfStock = !isProductPurchasable(product);
+  const selectionUnavailable = productOutOfStock || availableStock <= 0;
 
   const badgeLabel = product.isNewArrival
     ? 'New'
@@ -49,9 +81,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     : null;
 
   const handleQuickAdd = () => {
-    if (isOutOfStock) return;
+    if (selectionUnavailable) return;
     onAddToBag({
       productId: product.id,
+      variantId: matchedVariant?.id,
       size: selectedSize,
       colorName: activeColor.name,
       colorHex: activeColor.hex,
@@ -83,7 +116,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           </span>
         )}
 
-        {isOutOfStock && (
+        {productOutOfStock && (
           <span className="pointer-events-none absolute bottom-2.5 left-2.5 rounded-md bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#6F4359]">
             Out of Stock
           </span>
@@ -98,9 +131,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               : `Add ${product.name} to wishlist`
           }
           className={`absolute top-2.5 right-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 shadow-sm transition-colors focus-visible:outline-2 focus-visible:outline-[#5A0D3F] ${
-            isWishlisted
-              ? 'text-[#A81D63]'
-              : 'text-[#5A0D3F] hover:bg-[#F8EEF2]'
+            isWishlisted ? 'text-[#A81D63]' : 'text-[#5A0D3F] hover:bg-[#F8EEF2]'
           }`}
         >
           <Heart className={`h-4 w-4 ${isWishlisted ? 'fill-current' : ''}`} />
@@ -122,16 +153,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         {/* Price Row */}
         <div className="mt-1.5 flex flex-wrap items-center gap-2 tabular-nums">
           <span className="text-[15px] font-bold text-[#2A1121]">
-            {formatINR(product.sellingPrice)}
+            {formatINR(effectivePrice)}
           </span>
-          {product.originalPrice > product.sellingPrice && (
+          {product.originalPrice > effectivePrice && (
             <span className="text-xs text-[#8D6E7E] line-through">
               {formatINR(product.originalPrice)}
             </span>
           )}
           {discountPercent > 0 && (
-            <span className="rounded bg-[#F8E2EC] px-1.5 py-0.5 text-[11px] font-semibold text-[#8C1D5E]">
-              {discountPercent}% OFF
+            <span className="text-[11px] font-semibold text-[#8C1D5E]">
+              · {discountPercent}% OFF
             </span>
           )}
         </div>
@@ -160,19 +191,22 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           </div>
         )}
 
-        {/* Size Pills */}
+        {/* Size Buttons */}
         <div className="mt-2.5 flex flex-wrap items-center gap-1">
-          {product.sizes.slice(0, 5).map((size) => {
+          {product.sizes.slice(0, 6).map((size) => {
             const active = selectedSize === size;
+            const sizeStock = getAvailableStockForSelection(product, size, activeColor.name);
             return (
               <button
                 key={size}
                 type="button"
                 onClick={() => setSelectedSize(size)}
-                aria-label={`Select size ${size} for ${product.name}`}
+                aria-label={`Select size ${size} for ${product.name}${sizeStock <= 0 ? ' (Out of stock)' : ''}`}
                 className={`min-w-[28px] rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors ${
                   active
                     ? 'bg-[#5A0D3F] text-white'
+                    : sizeStock <= 0
+                    ? 'border border-[#EFE3E9] bg-[#FAF6F8] text-[#B59AA8] line-through'
                     : 'border border-[#E5D3DC] bg-white text-[#4E2A3E] hover:border-[#5A0D3F]'
                 }`}
               >
@@ -186,15 +220,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         <div className="mt-auto pt-3">
           <button
             type="button"
-            disabled={isOutOfStock}
+            disabled={selectionUnavailable}
             onClick={handleQuickAdd}
             aria-label={
-              isOutOfStock
-                ? `${product.name} is unavailable`
+              selectionUnavailable
+                ? `${product.name} (${selectedSize}, ${activeColor.name}) is unavailable`
                 : `Add ${product.name} size ${selectedSize} to bag`
             }
             className={`flex w-full items-center justify-center gap-2 rounded-full py-2.5 px-4 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-[#5A0D3F] ${
-              isOutOfStock
+              selectionUnavailable
                 ? 'cursor-not-allowed bg-[#EDE3E8] text-[#8E6F80]'
                 : justAdded
                 ? 'bg-[#2E6F4E] text-white'
@@ -209,7 +243,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             ) : (
               <>
                 <ShoppingBag className="h-3.5 w-3.5" />
-                <span>{isOutOfStock ? 'Unavailable' : 'Add to Bag'}</span>
+                <span>{selectionUnavailable ? 'Out of Stock' : 'Add to Bag'}</span>
               </>
             )}
           </button>

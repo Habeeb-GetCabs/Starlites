@@ -1,13 +1,10 @@
-import { signInWithPopup, signOut as firebaseSignOut, onAuthStateChanged, type User } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  OperationType,
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-} from '../firebase';
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  type User,
+} from 'firebase/auth';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from '../firebase';
 import type { UserProfile } from '../types/store';
 
 export interface AuthSessionState {
@@ -17,94 +14,104 @@ export interface AuthSessionState {
   profile: UserProfile | null;
 }
 
-export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-    return true;
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in first.');
   }
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch {
-    return false;
+  const token = await user.getIdToken();
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
+  return fetch(input, { ...init, headers });
 }
 
-export async function loadOrCreateUserProfile(user: User): Promise<UserProfile | null> {
-  if (!user.emailVerified) return null;
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data();
-      return {
-        uid: user.uid,
-        displayName: typeof data.displayName === 'string' ? data.displayName : user.displayName ?? '',
-        email: typeof data.email === 'string' ? data.email : user.email ?? '',
-        phone: typeof data.phone === 'string' ? data.phone : '',
-        defaultAddress: typeof data.defaultAddress === 'string' ? data.defaultAddress : '',
-        defaultCity: typeof data.defaultCity === 'string' ? data.defaultCity : '',
-        defaultPincode: typeof data.defaultPincode === 'string' ? data.defaultPincode : '',
-        createdAt: data.createdAt?.toDate?.()?.toISOString?.() ?? new Date().toISOString(),
-        updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() ?? new Date().toISOString(),
-      };
-    }
-
-    const displayName = (user.displayName ?? 'STARLITES Customer').slice(0, 120);
-    const email = (user.email ?? '').slice(0, 160);
-    await setDoc(ref, {
-      uid: user.uid,
-      displayName,
-      email,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    return {
-      uid: user.uid,
-      displayName,
-      email,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Missing or insufficient permissions')) {
-      handleFirestoreError(err, OperationType.WRITE, path);
-    }
-    return null;
+export async function optionalAuthFetch(
+  input: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  const headers = new Headers(init.headers);
+  if (user) {
+    const token = await user.getIdToken();
+    headers.set('Authorization', `Bearer ${token}`);
   }
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(input, { ...init, headers });
 }
 
-export async function saveUserDeliveryDefaults(
-  uid: string,
-  defaults: {
-    displayName: string;
-    phone: string;
-    address: string;
-    city: string;
-    pincode: string;
-  }
-): Promise<void> {
-  const path = `users/${uid}`;
+export async function syncSessionWithServer(
+  user: User
+): Promise<{ isAdmin: boolean; profile: UserProfile | null }> {
   try {
-    const ref = doc(db, 'users', uid);
-    const existing = await getDoc(ref);
-    if (!existing.exists()) return;
-    await setDoc(
-      ref,
-      {
-        displayName: defaults.displayName.trim().slice(0, 120),
-        phone: defaults.phone.trim().slice(0, 20),
-        defaultAddress: defaults.address.trim().slice(0, 400),
-        defaultCity: defaults.city.trim().slice(0, 100),
-        defaultPincode: defaults.pincode.trim().slice(0, 12),
-        updatedAt: serverTimestamp(),
+    const token = await user.getIdToken();
+    const res = await fetch('/api/auth/me', {
+      headers: {
+        Authorization: `Bearer ${token}`,
       },
-      { merge: true }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    });
+    if (!res.ok) {
+      const fallbackAdmin =
+        Boolean(user.emailVerified) &&
+        user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+      return { isAdmin: fallbackAdmin, profile: null };
+    }
+    const data = (await res.json()) as {
+      isAdmin: boolean;
+      user?: {
+        uid: string;
+        email: string;
+        displayName: string;
+        role: string;
+        phone: string;
+        defaultAddress: string;
+        defaultCity: string;
+        defaultPincode: string;
+        createdAt: string;
+        updatedAt: string;
+      };
+    };
+
+    const profile: UserProfile | null = data.user
+      ? {
+          uid: data.user.uid,
+          email: data.user.email,
+          displayName: data.user.displayName,
+          role: data.user.role,
+          phone: data.user.phone,
+          defaultAddress: data.user.defaultAddress,
+          defaultCity: data.user.defaultCity,
+          defaultPincode: data.user.defaultPincode,
+          createdAt: data.user.createdAt ?? new Date().toISOString(),
+          updatedAt: data.user.updatedAt ?? new Date().toISOString(),
+        }
+      : null;
+
+    return { isAdmin: Boolean(data.isAdmin), profile };
+  } catch {
+    return { isAdmin: false, profile: null };
+  }
+}
+
+export async function saveUserDeliveryDefaults(defaults: {
+  displayName: string;
+  phone: string;
+  address: string;
+  city: string;
+  pincode: string;
+}): Promise<void> {
+  const res = await authFetch('/api/my/profile', {
+    method: 'PUT',
+    body: JSON.stringify(defaults),
+  });
+  if (!res.ok) {
+    throw new Error('Failed to save delivery defaults.');
   }
 }
 
@@ -148,10 +155,7 @@ export function subscribeToAuthState(
       });
       return;
     }
-    const [isAdmin, profile] = await Promise.all([
-      checkUserIsAdmin(user),
-      loadOrCreateUserProfile(user),
-    ]);
+    const { isAdmin, profile } = await syncSessionWithServer(user);
     callback({
       ready: true,
       user,

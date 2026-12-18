@@ -1,14 +1,25 @@
 import React from 'react';
 import { Instagram, Mail, MapPin, Phone } from 'lucide-react';
 import { CATEGORIES } from '../services/catalogLogic';
-import type { AppRoute } from '../types/store';
+import type { AppRoute, CategoryInfo, StoreSettings } from '../types/store';
 import { StarlitesLogo } from './StarlitesLogo';
 
 interface FooterProps {
+  categories?: CategoryInfo[];
+  settings?: StoreSettings;
   onNavigate: (route: AppRoute) => void;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
+export const Footer: React.FC<FooterProps> = ({
+  categories = CATEGORIES,
+  settings,
+  onNavigate,
+}) => {
+  const supportPhone = settings?.supportPhone || '8807732182';
+  const supportEmail = settings?.supportEmail || 'starlitesclothing@gmail.com';
+  const address = settings?.businessAddress || 'E-Pudur, Tiruchirappalli, Tamil Nadu, India';
+  const storeName = settings?.storeName || 'STARLITES CLOTHING';
+
   return (
     <footer className="bg-[#34082C] text-[#F4E6EE]">
       <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 py-12 lg:py-14">
@@ -19,7 +30,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               type="button"
               onClick={() => onNavigate({ view: 'home' })}
               className="text-left focus-visible:outline-2 focus-visible:outline-[#C59B48] rounded-lg"
-              aria-label="STARLITES CLOTHING Home"
+              aria-label={`${storeName} Home`}
             >
               <StarlitesLogo variant="dark" />
             </button>
@@ -47,17 +58,19 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                   New Arrivals
                 </button>
               </li>
-              {CATEGORIES.map((cat) => (
-                <li key={cat.slug}>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ view: 'shop', category: cat.slug })}
-                    className="hover:text-white transition-colors text-left"
-                  >
-                    {cat.name}
-                  </button>
-                </li>
-              ))}
+              {categories
+                .filter((c) => c.isActive !== false)
+                .map((cat) => (
+                  <li key={cat.slug}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate({ view: 'shop', category: cat.slug })}
+                      className="hover:text-white transition-colors text-left"
+                    >
+                      {cat.name}
+                    </button>
+                  </li>
+                ))}
             </ul>
           </div>
 
@@ -91,7 +104,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
                   onClick={() => onNavigate({ view: 'info', page: 'returns' })}
                   className="hover:text-white transition-colors text-left"
                 >
-                  Returns &amp; Refunds
+                  Cancellation &amp; Returns Policy
                 </button>
               </li>
               <li>
@@ -177,19 +190,19 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             <ul className="space-y-3 text-xs text-[#DFC8D5]">
               <li className="flex items-start gap-2.5">
                 <Phone className="h-4 w-4 shrink-0 text-[#E8C97E] mt-0.5" />
-                <a href="tel:+918807732182" className="hover:text-white tabular-nums">
-                  +91 8807732182
+                <a href={`tel:${supportPhone}`} className="hover:text-white tabular-nums">
+                  +91 {supportPhone.replace(/^91/, '')}
                 </a>
               </li>
               <li className="flex items-start gap-2.5">
                 <Mail className="h-4 w-4 shrink-0 text-[#E8C97E] mt-0.5" />
-                <a href="mailto:starlitesclothing@gmail.com" className="hover:text-white break-all">
-                  starlitesclothing@gmail.com
+                <a href={`mailto:${supportEmail}`} className="hover:text-white break-all">
+                  {supportEmail}
                 </a>
               </li>
               <li className="flex items-start gap-2.5">
                 <MapPin className="h-4 w-4 shrink-0 text-[#E8C97E] mt-0.5" />
-                <span>E-Pudur, Tiruchirappalli, Tamil Nadu, India</span>
+                <span>{address}</span>
               </li>
               <li className="flex items-start gap-2.5">
                 <Instagram className="h-4 w-4 shrink-0 text-[#E8C97E] mt-0.5" />
@@ -204,7 +217,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
       <div className="border-t border-white/10 bg-[#280521]">
         <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#D5BBC9]">
           <p>
-            © 2026 STARLITES CLOTHING. All Rights Reserved. | Together We Shine
+            © 2026 {storeName}. All Rights Reserved. | Together We Shine
           </p>
           <button
             type="button"

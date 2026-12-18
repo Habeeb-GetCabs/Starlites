@@ -11,22 +11,34 @@ import {
   Truck,
 } from 'lucide-react';
 import {
+  CATEGORIES,
+  getAvailableStockForSelection,
   getCategoryLabel,
   getRelatedProducts,
+  getVariantForSelection,
 } from '../services/catalogLogic';
 import { calculateDiscountPercent, formatINR } from '../services/pricingLogic';
-import type { AppRoute, Product, ProductSize } from '../types/store';
+import type {
+  AppRoute,
+  CategoryInfo,
+  Product,
+  ProductSize,
+  StoreSettings,
+} from '../types/store';
 import { ProductCard } from './ProductCard';
 import { ResolvedImage } from './ResolvedImage';
 
 interface ProductDetailsPageProps {
   product: Product | undefined;
   allProducts: Product[];
+  categories?: CategoryInfo[];
+  settings?: StoreSettings;
   wishlistIds: string[];
   onNavigate: (route: AppRoute) => void;
   onToggleWishlist: (productId: string) => void;
   onAddToBag: (params: {
     productId: string;
+    variantId?: number;
     size: ProductSize;
     colorName: string;
     colorHex: string;
@@ -37,6 +49,8 @@ interface ProductDetailsPageProps {
 export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
   product,
   allProducts,
+  categories = CATEGORIES,
+  settings,
   wishlistIds,
   onNavigate,
   onToggleWishlist,
@@ -80,40 +94,69 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
 
   const images = product.images.length > 0 ? product.images : [null];
   const activeImage = images[activeImageIdx] ?? images[0];
-  const discountPercent = calculateDiscountPercent(
-    product.sellingPrice,
-    product.originalPrice
-  );
-  const activeColor = product.colors[selectedColorIdx] ?? {
-    name: 'Signature',
-    hex: '#5A0D3F',
-  };
+  const activeColor = product.colors[selectedColorIdx] ??
+    product.colors[0] ?? {
+      name: 'Signature',
+      hex: '#5A0D3F',
+    };
+
+  const selectedVariant = selectedSize
+    ? getVariantForSelection(product, selectedSize, activeColor.name)
+    : null;
+  const availableStock = selectedSize
+    ? getAvailableStockForSelection(product, selectedSize, activeColor.name)
+    : null;
+
+  const effectivePrice =
+    selectedVariant?.priceOverride && selectedVariant.priceOverride > 0
+      ? selectedVariant.priceOverride
+      : product.sellingPrice;
+  const discountPercent = calculateDiscountPercent(effectivePrice, product.originalPrice);
+
   const isWishlisted = wishlistIds.includes(product.id);
-  const isOutOfStock = product.status === 'out_of_stock';
+  const isProductOutOfStock = product.status === 'out_of_stock';
+  const isComboOutOfStock =
+    isProductOutOfStock || (selectedSize !== null && (availableStock ?? 0) <= 0);
+  const maxAllowedQty = Math.min(10, Math.max(1, availableStock ?? 10));
   const relatedProducts = getRelatedProducts(allProducts, product, 4);
 
+  useEffect(() => {
+    if (quantity > maxAllowedQty) {
+      setQuantity(maxAllowedQty);
+    }
+  }, [maxAllowedQty, quantity]);
+
   const handleAddClick = () => {
-    if (isOutOfStock) return;
+    if (isProductOutOfStock) return;
     if (!selectedSize) {
       setSizeError(true);
+      return;
+    }
+    if ((availableStock ?? 0) <= 0) {
       return;
     }
     setSizeError(false);
     onAddToBag({
       productId: product.id,
+      variantId: selectedVariant?.id,
       size: selectedSize,
       colorName: activeColor.name,
       colorHex: activeColor.hex,
-      quantity,
+      quantity: Math.min(quantity, maxAllowedQty),
     });
     setAddedFeedback(true);
     window.setTimeout(() => setAddedFeedback(false), 1800);
   };
 
+  const freeThreshold = settings?.freeShippingThreshold ?? 999;
+
   return (
     <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
       {/* Breadcrumb */}
-      <nav aria-label="Breadcrumb" className="text-xs text-[#7A5B6B] mb-6 flex flex-wrap items-center gap-1.5">
+      <nav
+        aria-label="Breadcrumb"
+        className="text-xs text-[#7A5B6B] mb-6 flex flex-wrap items-center gap-1.5"
+      >
         <button
           type="button"
           onClick={() => onNavigate({ view: 'home' })}
@@ -127,7 +170,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
           onClick={() => onNavigate({ view: 'shop', category: product.category })}
           className="hover:text-[#5A0D3F] hover:underline"
         >
-          {getCategoryLabel(product.category)}
+          {getCategoryLabel(product.category, categories)}
         </button>
         <span>/</span>
         <span className="font-medium text-[#5A0D3F]">{product.name}</span>
@@ -175,7 +218,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
         <div className="lg:col-span-6 lg:sticky lg:top-32 rounded-3xl bg-white p-6 sm:p-8 border border-[#EFE3E9]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#8C1D5E]">
-              {getCategoryLabel(product.category)}
+              {getCategoryLabel(product.category, categories)}
             </span>
             {product.isNewArrival && (
               <span className="text-xs font-semibold text-[#5A0D3F]">New Arrival</span>
@@ -189,20 +232,24 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
           {/* Price Block */}
           <div className="mt-4 flex flex-wrap items-baseline gap-3 tabular-nums">
             <span className="text-2xl sm:text-3xl font-bold text-[#5A0D3F]">
-              {formatINR(product.sellingPrice)}
+              {formatINR(effectivePrice)}
             </span>
-            {product.originalPrice > product.sellingPrice && (
+            {product.originalPrice > effectivePrice && (
               <span className="text-base text-[#8D6E7E] line-through">
                 {formatINR(product.originalPrice)}
               </span>
             )}
             {discountPercent > 0 && (
-              <span className="rounded-md bg-[#F8E2EC] px-2.5 py-1 text-xs font-semibold text-[#8C1D5E]">
-                {discountPercent}% OFF
+              <span className="text-xs font-semibold text-[#8C1D5E]">
+                · Save {discountPercent}%
               </span>
             )}
           </div>
-          <p className="mt-1 text-xs text-[#7A5B6B]">Inclusive of all taxes</p>
+          <p className="mt-1 text-xs text-[#7A5B6B]">
+            {settings?.taxEnabled && settings.taxRatePercent > 0
+              ? `Additional ${settings.taxRatePercent}% GST applies at checkout`
+              : 'No additional tax charges'}
+          </p>
 
           {/* Description */}
           <p className="mt-5 text-sm leading-relaxed text-[#4E2A3E]">
@@ -222,7 +269,10 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                   <button
                     key={color.name}
                     type="button"
-                    onClick={() => setSelectedColorIdx(idx)}
+                    onClick={() => {
+                      setSelectedColorIdx(idx);
+                      setQuantity(1);
+                    }}
                     aria-label={`Select colour ${color.name}`}
                     className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium border transition-colors ${
                       selectedColorIdx === idx
@@ -241,7 +291,7 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
             </div>
           )}
 
-          {/* Size Selector */}
+          {/* Size Selector + Live Variant Availability */}
           <div className="mt-6 pt-5 border-t border-[#F4EAEF]">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-[#2A1121]">
@@ -266,6 +316,11 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
             <div className="mt-3 flex flex-wrap gap-2">
               {product.sizes.map((size) => {
                 const active = selectedSize === size;
+                const stock = getAvailableStockForSelection(
+                  product,
+                  size,
+                  activeColor.name
+                );
                 return (
                   <button
                     key={size}
@@ -273,10 +328,13 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                     onClick={() => {
                       setSelectedSize(size);
                       setSizeError(false);
+                      setQuantity(1);
                     }}
                     className={`min-w-[46px] rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
                       active
                         ? 'bg-[#5A0D3F] text-white shadow-xs'
+                        : stock <= 0
+                        ? 'border border-[#EFE3E9] bg-[#FAF6F8] text-[#B59AA8] line-through'
                         : 'border border-[#DEC8D3] bg-white text-[#2A1121] hover:border-[#5A0D3F]'
                     }`}
                   >
@@ -285,6 +343,26 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                 );
               })}
             </div>
+
+            {/* Live Stock Status Readout for Chosen Size & Colour */}
+            {selectedSize && (
+              <p
+                data-testid="variant-stock-status"
+                className={`mt-2.5 text-xs font-semibold tabular-nums ${
+                  (availableStock ?? 0) <= 0
+                    ? 'text-[#A81D63]'
+                    : (availableStock ?? 0) <= 5
+                    ? 'text-[#8C5B12]'
+                    : 'text-[#21593A]'
+                }`}
+              >
+                {(availableStock ?? 0) <= 0
+                  ? `Out of stock in ${activeColor.name} · Size ${selectedSize}`
+                  : (availableStock ?? 0) <= 5
+                  ? `Only ${availableStock} piece${availableStock === 1 ? '' : 's'} left in ${activeColor.name} · Size ${selectedSize}`
+                  : `In Stock (${availableStock} available in ${activeColor.name} · Size ${selectedSize})`}
+              </p>
+            )}
 
             {sizeError && (
               <div
@@ -317,22 +395,28 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.min(10, q + 1))}
+                  disabled={quantity >= maxAllowedQty}
+                  onClick={() => setQuantity((q) => Math.min(maxAllowedQty, q + 1))}
                   aria-label="Increase quantity"
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#5A0D3F] hover:bg-[#F8EEF2]"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#5A0D3F] hover:bg-[#F8EEF2] disabled:opacity-40"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
               </div>
+              {selectedVariant?.sku && (
+                <span className="text-[11px] font-mono text-[#8E6F80]">
+                  SKU: {selectedVariant.sku}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
-                disabled={isOutOfStock}
+                disabled={isComboOutOfStock}
                 onClick={handleAddClick}
                 className={`flex-1 inline-flex items-center justify-center gap-2 rounded-full py-3.5 px-6 text-sm font-semibold transition-colors ${
-                  isOutOfStock
+                  isComboOutOfStock
                     ? 'cursor-not-allowed bg-[#EDE3E8] text-[#8E6F80]'
                     : addedFeedback
                     ? 'bg-[#2E6F4E] text-white'
@@ -347,7 +431,9 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                 ) : (
                   <>
                     <ShoppingBag className="h-4 w-4" />
-                    <span>{isOutOfStock ? 'Currently Out of Stock' : 'Add to Bag'}</span>
+                    <span>
+                      {isComboOutOfStock ? 'Selected Variant Out of Stock' : 'Add to Bag'}
+                    </span>
                   </>
                 )}
               </button>
@@ -375,7 +461,11 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
             </p>
             <div className="flex items-center gap-2">
               <Truck className="h-4 w-4 text-[#5A0D3F]" />
-              <span>Free shipping across India on orders above ₹999</span>
+              <span>
+                {freeThreshold === 0
+                  ? 'Free shipping on every order across India'
+                  : `Free shipping across India on orders above ${formatINR(freeThreshold)}`}
+              </span>
             </div>
             <div className="flex items-center gap-2">
               <RotateCcw className="h-4 w-4 text-[#5A0D3F]" />

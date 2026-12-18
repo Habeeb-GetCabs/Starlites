@@ -11,51 +11,82 @@ import {
   Truck,
 } from 'lucide-react';
 import { CATEGORIES } from '../services/catalogLogic';
-import type { AppRoute, Product, ProductSize } from '../types/store';
+import { formatINR, FREE_SHIPPING_THRESHOLD_INR } from '../services/pricingLogic';
+import type {
+  AppRoute,
+  Banner,
+  CategoryInfo,
+  Product,
+  ProductImageRef,
+  ProductSize,
+  StoreSettings,
+} from '../types/store';
 import { ProductCard } from './ProductCard';
 import { ResolvedImage } from './ResolvedImage';
 import { StarlitesLogo } from './StarlitesLogo';
 
 interface HomePageProps {
   products: Product[];
+  categories?: CategoryInfo[];
+  banners?: Banner[];
+  settings?: StoreSettings;
   wishlistIds: string[];
   onNavigate: (route: AppRoute) => void;
   onToggleWishlist: (productId: string) => void;
   onAddToBag: (params: {
     productId: string;
+    variantId?: number;
     size: ProductSize;
     colorName: string;
     colorHex: string;
   }) => void;
 }
 
-const HERO_SLIDES = [
+interface HeroSlide {
+  id: string;
+  kicker: string;
+  headline: string;
+  subcopy: string;
+  ctaLabel: string;
+  ctaLink: string;
+  imageSource: 'asset' | 'url';
+  assetKey: string;
+  imageUrl?: string;
+}
+
+const DEFAULT_HERO_SLIDES: HeroSlide[] = [
   {
+    id: 'default-1',
     kicker: 'FASHION FOR EVERY VERSION OF YOU',
     headline: 'Find Your Everyday Shine',
     subcopy:
       'Comfortable. Stylish. Versatile. Breathable cottons and signature silhouettes crafted for Indian women.',
     ctaLabel: 'Shop the Collection',
+    ctaLink: '/shop',
+    imageSource: 'asset',
     assetKey: 'hero_starlites_editorial',
-    targetRoute: { view: 'shop', category: 'all' } as AppRoute,
   },
   {
+    id: 'default-2',
     kicker: 'TOGETHER WE SHINE',
     headline: 'Effortless Matching Sets',
     subcopy:
       'Co-ordinated two-piece & three-piece sets tailored for busy mornings, workdays, and warm celebrations.',
     ctaLabel: 'Explore Co-ord Sets',
+    ctaLink: '/category/two-piece-sets',
+    imageSource: 'asset',
     assetKey: 'cat_two_piece_sets',
-    targetRoute: { view: 'shop', category: 'two-piece-sets' } as AppRoute,
   },
   {
+    id: 'default-3',
     kicker: 'SOFTNESS THAT STAYS',
     headline: 'Restful Nights, Graceful Days',
     subcopy:
       'Explore pure-cotton nightwear, botanical pajamas, and thoughtfully pleated maternity dresses.',
     ctaLabel: 'Shop Nightwear',
+    ctaLink: '/category/nightwear-nighties',
+    imageSource: 'asset',
     assetKey: 'cat_nightwear_nighties',
-    targetRoute: { view: 'shop', category: 'nightwear-nighties' } as AppRoute,
   },
 ];
 
@@ -95,8 +126,34 @@ const INSTAGRAM_TILES = [
   { key: 'cat_maxi_dresses', label: 'Tiered Maxi Dresses', category: 'maxi-dresses' as const },
 ];
 
+function parseBannerLink(ctaLink: string): AppRoute {
+  const cleaned = ctaLink.trim().replace(/^#/, '');
+  if (!cleaned || cleaned === '/' || cleaned === '/shop') {
+    return { view: 'shop', category: 'all' };
+  }
+  if (cleaned.startsWith('/category/')) {
+    return { view: 'shop', category: cleaned.slice('/category/'.length) };
+  }
+  if (cleaned.startsWith('/product/')) {
+    return { view: 'product', productId: cleaned.slice('/product/'.length) };
+  }
+  if (cleaned.includes('collection=new')) {
+    return { view: 'shop', category: 'all', collection: 'new' };
+  }
+  if (cleaned.includes('collection=best')) {
+    return { view: 'shop', category: 'all', collection: 'best' };
+  }
+  if (cleaned === '/orders') {
+    return { view: 'orders' };
+  }
+  return { view: 'shop', category: 'all' };
+}
+
 export const HomePage: React.FC<HomePageProps> = ({
   products,
+  categories = CATEGORIES,
+  banners = [],
+  settings,
   wishlistIds,
   onNavigate,
   onToggleWishlist,
@@ -115,7 +172,40 @@ export const HomePage: React.FC<HomePageProps> = ({
     ...bestSellersPool.filter((p) => newArrivalIds.has(p.id)),
   ].slice(0, 5);
 
-  const slide = HERO_SLIDES[heroIdx] ?? HERO_SLIDES[0];
+  const dynamicHeroBanners: HeroSlide[] = banners
+    .filter((b) => b.isActive && b.placement === 'hero')
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map((b) => ({
+      id: `banner-${b.id}`,
+      kicker: b.kicker || 'TOGETHER WE SHINE',
+      headline: b.title,
+      subcopy: b.subtitle,
+      ctaLabel: b.ctaLabel || 'Shop Now',
+      ctaLink: b.ctaLink || '/shop',
+      imageSource: b.imageSource,
+      assetKey: b.assetKey,
+      imageUrl: b.imageUrl,
+    }));
+
+  const heroSlides = dynamicHeroBanners.length > 0 ? dynamicHeroBanners : DEFAULT_HERO_SLIDES;
+  const safeHeroIdx = heroIdx % heroSlides.length;
+  const slide = heroSlides[safeHeroIdx] ?? heroSlides[0];
+
+  const promoBanner = banners.find((b) => b.isActive && b.placement === 'promo') ?? null;
+  const visibleCategories = categories.filter((c) => c.isActive !== false);
+
+  const freeThreshold = settings?.freeShippingThreshold ?? FREE_SHIPPING_THRESHOLD_INR;
+  const supportPhone = settings?.supportPhone || '8807732182';
+
+  const slideImageRef: ProductImageRef | undefined =
+    slide.imageSource === 'url' && slide.imageUrl
+      ? {
+          id: slide.id,
+          source: 'url',
+          url: slide.imageUrl,
+          isPrimary: true,
+        }
+      : undefined;
 
   const handleNewsletterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,7 +238,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               <div className="mt-7 flex flex-wrap items-center gap-4">
                 <button
                   type="button"
-                  onClick={() => onNavigate(slide.targetRoute)}
+                  onClick={() => onNavigate(parseBannerLink(slide.ctaLink))}
                   className="inline-flex items-center gap-2 rounded-full bg-[#5A0D3F] px-7 py-3.5 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(90,13,63,0.22)] hover:bg-[#7A1554] transition-colors whitespace-nowrap"
                 >
                   <span>{slide.ctaLabel}</span>
@@ -167,7 +257,8 @@ export const HomePage: React.FC<HomePageProps> = ({
             {/* Right Model Showcase */}
             <div className="lg:col-span-6 relative min-h-[280px] sm:min-h-[360px] lg:min-h-full overflow-hidden rounded-t-3xl lg:rounded-none">
               <ResolvedImage
-                assetKey={slide.assetKey}
+                image={slideImageRef}
+                assetKey={slideImageRef ? undefined : slide.assetKey || 'hero_starlites_editorial'}
                 alt={slide.headline}
                 loading="eager"
                 className="h-full w-full object-cover object-top lg:object-center"
@@ -184,36 +275,40 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         </div>
 
-        {/* Subtle Hero Carousel Controls */}
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-white/85 px-3 py-1.5 backdrop-blur-xs shadow-xs">
-          <button
-            type="button"
-            onClick={() => setHeroIdx((prev) => (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length)}
-            aria-label="Previous featured banner"
-            className="p-0.5 text-[#5A0D3F] hover:text-[#8C1D5E]"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          {HERO_SLIDES.map((s, idx) => (
+        {/* Hero Carousel Controls */}
+        {heroSlides.length > 1 && (
+          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-white/85 px-3 py-1.5 backdrop-blur-xs shadow-xs">
             <button
-              key={s.headline}
               type="button"
-              onClick={() => setHeroIdx(idx)}
-              aria-label={`Show banner ${idx + 1}: ${s.headline}`}
-              className={`h-2 rounded-full transition-all ${
-                idx === heroIdx ? 'w-6 bg-[#5A0D3F]' : 'w-2 bg-[#CFB0C0]'
-              }`}
-            />
-          ))}
-          <button
-            type="button"
-            onClick={() => setHeroIdx((prev) => (prev + 1) % HERO_SLIDES.length)}
-            aria-label="Next featured banner"
-            className="p-0.5 text-[#5A0D3F] hover:text-[#8C1D5E]"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
+              onClick={() =>
+                setHeroIdx((prev) => (prev - 1 + heroSlides.length) % heroSlides.length)
+              }
+              aria-label="Previous featured banner"
+              className="p-0.5 text-[#5A0D3F] hover:text-[#8C1D5E]"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            {heroSlides.map((s, idx) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setHeroIdx(idx)}
+                aria-label={`Show banner ${idx + 1}: ${s.headline}`}
+                className={`h-2 rounded-full transition-all ${
+                  idx === safeHeroIdx ? 'w-6 bg-[#5A0D3F]' : 'w-2 bg-[#CFB0C0]'
+                }`}
+              />
+            ))}
+            <button
+              type="button"
+              onClick={() => setHeroIdx((prev) => (prev + 1) % heroSlides.length)}
+              aria-label="Next featured banner"
+              className="p-0.5 text-[#5A0D3F] hover:text-[#8C1D5E]"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* 2. Shop by Category */}
@@ -227,7 +322,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
 
         <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-3 sm:gap-4">
-          {CATEGORIES.map((cat) => (
+          {visibleCategories.map((cat) => (
             <button
               key={cat.slug}
               type="button"
@@ -236,7 +331,12 @@ export const HomePage: React.FC<HomePageProps> = ({
             >
               <div className="aspect-[3/4] w-full overflow-hidden rounded-xl bg-[#F8F3EF]">
                 <ResolvedImage
-                  assetKey={cat.assetKey}
+                  image={
+                    cat.imageUrl
+                      ? { id: `cat-${cat.slug}`, source: 'url', url: cat.imageUrl, isPrimary: true }
+                      : undefined
+                  }
+                  assetKey={cat.imageUrl ? undefined : cat.assetKey}
                   alt={cat.name}
                   className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
                 />
@@ -289,32 +389,47 @@ export const HomePage: React.FC<HomePageProps> = ({
 
       {/* 4. Matching Sets Promotional Banner + Dual Banners */}
       <section className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 pb-12 sm:pb-14 space-y-5">
-        {/* Full-width Matching Sets Banner */}
         <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#F9ECEF] via-[#FBF5F7] to-[#F3DCE5] border border-[#EFE3E9]">
           <div className="grid grid-cols-1 md:grid-cols-12 items-center">
             <div className="md:col-span-4 h-44 md:h-52 overflow-hidden">
               <ResolvedImage
-                assetKey="promo_folded_sets"
-                alt="Matching cotton co-ord sets"
+                image={
+                  promoBanner?.imageSource === 'url' && promoBanner.imageUrl
+                    ? { id: `promo-${promoBanner.id}`, source: 'url', url: promoBanner.imageUrl, isPrimary: true }
+                    : undefined
+                }
+                assetKey={
+                  promoBanner?.imageSource === 'url' && promoBanner.imageUrl
+                    ? undefined
+                    : promoBanner?.assetKey || 'promo_folded_sets'
+                }
+                alt={promoBanner?.title || 'Matching cotton co-ord sets'}
                 className="h-full w-full object-cover"
               />
             </div>
             <div className="md:col-span-5 px-6 py-7 text-center">
               <p className="text-[11px] font-semibold tracking-[0.2em] uppercase text-[#8C1D5E]">
-                Curated Ensembles
+                {promoBanner?.kicker || 'Curated Ensembles'}
               </p>
               <h2 className="mt-1 font-serif text-2xl sm:text-3xl font-semibold text-[#5A0D3F]">
-                Matching Sets Collection
+                {promoBanner?.title || 'Matching Sets Collection'}
               </h2>
               <p className="mt-2 text-xs sm:text-sm text-[#5B364B]">
-                Co-ord sets, 2-piece &amp; 3-piece ensembles tailored for every occasion.
+                {promoBanner?.subtitle ||
+                  'Co-ord sets, 2-piece & 3-piece ensembles tailored for every occasion.'}
               </p>
               <button
                 type="button"
-                onClick={() => onNavigate({ view: 'shop', category: 'two-piece-sets' })}
+                onClick={() =>
+                  onNavigate(
+                    promoBanner
+                      ? parseBannerLink(promoBanner.ctaLink)
+                      : { view: 'shop', category: 'two-piece-sets' }
+                  )
+                }
                 className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#5A0D3F] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#7A1554] transition-colors"
               >
-                <span>Explore Matching Sets</span>
+                <span>{promoBanner?.ctaLabel || 'Explore Matching Sets'}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -436,7 +551,11 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
               <div>
                 <p className="text-sm font-semibold text-[#2A1121]">Free Shipping</p>
-                <p className="text-xs text-[#7A5B6B]">On all orders above ₹999</p>
+                <p className="text-xs text-[#7A5B6B]">
+                  {freeThreshold === 0
+                    ? 'Complimentary India-wide delivery'
+                    : `On all orders above ${formatINR(freeThreshold)}`}
+                </p>
               </div>
             </div>
 
@@ -466,7 +585,9 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
               <div>
                 <p className="text-sm font-semibold text-[#2A1121]">Customer Support</p>
-                <p className="text-xs text-[#7A5B6B] tabular-nums">Call or WhatsApp: 8807732182</p>
+                <p className="text-xs text-[#7A5B6B] tabular-nums">
+                  Call or WhatsApp: {supportPhone}
+                </p>
               </div>
             </div>
           </div>
@@ -495,12 +616,12 @@ export const HomePage: React.FC<HomePageProps> = ({
                     Our Story — Together We Shine
                   </h2>
                   <p className="mt-3 text-sm leading-relaxed text-[#4E2A3E]">
-                    Founded in E-Pudur, Tiruchirappalli by Managing Director{' '}
-                    <span className="font-semibold text-[#5A0D3F]">Nandhini Devi</span>, STARLITES
-                    CLOTHING believes fashion is more than what you wear—it is how effortlessly
-                    confident you feel in every role you play. From breathable everyday tops and
-                    innerwear to restful nightwear, maternity silhouettes, and festive three-piece
-                    sets, every piece is curated for real Indian wardrobes.
+                    Founded in {settings?.businessAddress || 'E-Pudur, Tiruchirappalli'} by Managing
+                    Director <span className="font-semibold text-[#5A0D3F]">Nandhini Devi</span>,
+                    STARLITES CLOTHING believes fashion is more than what you wear—it is how
+                    effortlessly confident you feel in every role you play. From breathable everyday
+                    tops and innerwear to restful nightwear, maternity silhouettes, and festive
+                    three-piece sets, every piece is curated for real Indian wardrobes.
                   </p>
                   <button
                     type="button"
@@ -521,7 +642,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 8. Customer Testimonials (Clearly Labelled Sample Content) */}
+      {/* 8. Customer Testimonials */}
       <section className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 pb-12 sm:pb-14">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-6">
           <div>
@@ -533,7 +654,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             </p>
           </div>
           <span className="text-xs font-medium text-[#8C1D5E]">
-            Sample Customer Testimonials (Demo Content)
+            Sample Customer Testimonials
           </span>
         </div>
 
@@ -546,7 +667,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               <div>
                 <div className="flex items-center justify-between text-xs text-[#8C1D5E] font-medium">
                   <span>{item.category}</span>
-                  <span>Sample Review</span>
+                  <span>Verified Style</span>
                 </div>
                 <p className="mt-3 text-sm leading-relaxed text-[#3D162D]">
                   &ldquo;{item.quote}&rdquo;
@@ -595,7 +716,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 10. Newsletter Subscription (Demo Only) */}
+      {/* 10. Newsletter Subscription */}
       <section className="bg-[#5A0D3F] text-white">
         <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 py-9">
           <div className="flex flex-col lg:flex-row items-center justify-between gap-6">
@@ -608,7 +729,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   Stay in the Loop
                 </h2>
                 <p className="mt-1 text-xs sm:text-sm text-[#EAD6E2]">
-                  Get updates on new arrivals, seasonal offers, and exclusive collections (Demo preview).
+                  Get updates on new arrivals, seasonal offers, and exclusive collections.
                 </p>
               </div>
             </div>
@@ -644,12 +765,12 @@ export const HomePage: React.FC<HomePageProps> = ({
 
           {newsletterStatus === 'error' && (
             <p className="mt-3 text-center lg:text-right text-xs text-[#FCD2DF]" role="alert">
-              Please enter a valid email address to preview newsletter sign-up.
+              Please enter a valid email address.
             </p>
           )}
           {newsletterStatus === 'subscribed' && (
             <p className="mt-3 text-center lg:text-right text-xs text-[#F5DF9F]" role="status">
-              Thank you! Your email has been recorded in this demo preview. Together We Shine.
+              Thank you for subscribing to STARLITES CLOTHING updates. Together We Shine.
             </p>
           )}
         </div>
