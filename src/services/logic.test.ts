@@ -6,6 +6,12 @@ import {
   verifyRazorpayWebhookSignature,
 } from '../lib/razorpay.ts';
 import type { Coupon, Product } from '../types/store.ts';
+import {
+  buildApiUrl,
+  formatApiHttpError,
+  normalizeApiBaseUrl,
+  resolveMediaUrl,
+} from './apiConfig.ts';
 import { addItemToCart, removeCartItem, toggleWishlistId, updateCartItemQty } from './cartLogic.ts';
 import {
   CATEGORIES,
@@ -580,3 +586,54 @@ test('configurable payment methods expose all 5 enabled methods including Razorp
   assert.equal(PAYMENT_METHOD_LABELS.bank_transfer, 'Manual Bank Transfer');
 });
 
+test('apiConfig normalizes backend URLs, resolves /api/media paths, rejects unsafe schemes, and formats errors clearly', () => {
+  assert.equal(normalizeApiBaseUrl(''), '');
+  assert.equal(normalizeApiBaseUrl('https://api.starlites.in/'), 'https://api.starlites.in');
+  assert.equal(
+    normalizeApiBaseUrl('https://api.starlites.in/v1///'),
+    'https://api.starlites.in/v1'
+  );
+  assert.equal(normalizeApiBaseUrl('javascript:alert(1)'), '');
+  assert.equal(normalizeApiBaseUrl('not-a-url'), '');
+
+  assert.equal(buildApiUrl('/api/admin/bootstrap', ''), '/api/admin/bootstrap');
+  assert.equal(
+    buildApiUrl('/api/admin/bootstrap', 'https://api.starlites.in/'),
+    'https://api.starlites.in/api/admin/bootstrap'
+  );
+  assert.equal(
+    buildApiUrl('api/storefront', 'https://api.starlites.in'),
+    'https://api.starlites.in/api/storefront'
+  );
+  assert.equal(
+    buildApiUrl('https://other.example/custom', 'https://api.starlites.in'),
+    'https://other.example/custom'
+  );
+
+  assert.equal(
+    resolveMediaUrl('/api/media/med-123', 'https://api.starlites.in'),
+    'https://api.starlites.in/api/media/med-123'
+  );
+  assert.equal(
+    resolveMediaUrl('https://cdn.example.com/photo.jpg', 'https://api.starlites.in'),
+    'https://cdn.example.com/photo.jpg'
+  );
+  assert.equal(resolveMediaUrl('javascript:alert(1)', 'https://api.starlites.in'), '');
+
+  assert.equal(
+    formatApiHttpError(404, 'Order not found.', 'https://api.starlites.in/api/orders/1'),
+    'Order not found.'
+  );
+  assert.equal(
+    formatApiHttpError(404, undefined, 'https://api.starlites.in/api/admin/bootstrap', ''),
+    'Request failed (404) at https://api.starlites.in/api/admin/bootstrap.'
+  );
+  assert.match(
+    formatApiHttpError(502, undefined, 'https://api.starlites.in/api/admin/bootstrap', ''),
+    /502.*starting up/i
+  );
+  assert.equal(
+    formatApiHttpError(500, undefined, 'https://api.starlites.in/api/admin/products', ''),
+    'Request failed (500) at https://api.starlites.in/api/admin/products.'
+  );
+});

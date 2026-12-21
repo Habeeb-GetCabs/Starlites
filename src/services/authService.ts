@@ -5,6 +5,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from '../firebase';
+import { API_BASE_URL, buildApiUrl, formatApiHttpError } from './apiConfig';
 import type { UserProfile } from '../types/store';
 
 export interface AuthSessionState {
@@ -12,6 +13,7 @@ export interface AuthSessionState {
   user: User | null;
   isAdmin: boolean;
   profile: UserProfile | null;
+  backendError?: string | null;
 }
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
@@ -26,7 +28,14 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  const url = buildApiUrl(input);
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401) {
+    const refreshedToken = await user.getIdToken(true);
+    headers.set('Authorization', `Bearer ${refreshedToken}`);
+    return fetch(url, { ...init, headers });
+  }
+  return res;
 }
 
 export async function optionalAuthFetch(
@@ -43,24 +52,29 @@ export async function optionalAuthFetch(
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  return fetch(buildApiUrl(input), { ...init, headers });
 }
 
 export async function syncSessionWithServer(
   user: User
-): Promise<{ isAdmin: boolean; profile: UserProfile | null }> {
+): Promise<{ isAdmin: boolean; profile: UserProfile | null; backendError: string | null }> {
+  const meUrl = buildApiUrl('/api/auth/me');
   try {
     const token = await user.getIdToken();
-    const res = await fetch('/api/auth/me', {
+    const res = await fetch(meUrl, {
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
     if (!res.ok) {
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      const backendError = formatApiHttpError(res.status, payload.error, meUrl, API_BASE_URL);
       const fallbackAdmin =
+        res.status !== 401 &&
+        res.status !== 403 &&
         Boolean(user.emailVerified) &&
         user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-      return { isAdmin: fallbackAdmin, profile: null };
+      return { isAdmin: fallbackAdmin, profile: null, backendError };
     }
     const data = (await res.json()) as {
       isAdmin: boolean;
@@ -93,9 +107,14 @@ export async function syncSessionWithServer(
         }
       : null;
 
-    return { isAdmin: Boolean(data.isAdmin), profile };
-  } catch {
-    return { isAdmin: false, profile: null };
+    return { isAdmin: Boolean(data.isAdmin), profile, backendError: null };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Unable to reach the STARLITES backend API.';
+    const fallbackAdmin =
+      Boolean(user.emailVerified) &&
+      user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    return { isAdmin: fallbackAdmin, profile: null, backendError: message };
   }
 }
 
@@ -111,7 +130,10 @@ export async function saveUserDeliveryDefaults(defaults: {
     body: JSON.stringify(defaults),
   });
   if (!res.ok) {
-    throw new Error('Failed to save delivery defaults.');
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      formatApiHttpError(res.status, payload.error, buildApiUrl('/api/my/profile'))
+    );
   }
 }
 
@@ -129,6 +151,9 @@ export function formatAuthErrorMessage(err: unknown): string | null {
   }
   if (raw.includes('auth/popup-blocked')) {
     return 'Google Sign-In popup was blocked by your browser. Please allow popups for this site and try again.';
+  }
+  if (raw.includes('auth/network-request-failed')) {
+    return 'Network error while connecting to Google Sign-In. Check your internet connection, disable any VPN, ad-blocker, or Private DNS blocking Google/Firebase domains, and try again.';
   }
   return raw || 'Unable to complete Google Sign-In. Please try again.';
 }
@@ -152,15 +177,17 @@ export function subscribeToAuthState(
         user: null,
         isAdmin: false,
         profile: null,
+        backendError: null,
       });
       return;
     }
-    const { isAdmin, profile } = await syncSessionWithServer(user);
+    const { isAdmin, profile, backendError } = await syncSessionWithServer(user);
     callback({
       ready: true,
       user,
       isAdmin,
       profile,
+      backendError,
     });
   });
 }

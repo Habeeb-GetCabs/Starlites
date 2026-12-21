@@ -1,3 +1,4 @@
+import { buildApiUrl, formatApiHttpError } from './apiConfig';
 import { authFetch, optionalAuthFetch } from './authService';
 import type {
   Banner,
@@ -36,14 +37,14 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(
-      typeof data?.error === 'string' ? data.error : `Request failed (${res.status}).`
+      formatApiHttpError(res.status, data?.error, res.url || '/api')
     );
   }
   return data as T;
 }
 
 export async function fetchStorefrontBundle(): Promise<StorefrontBundle> {
-  const res = await fetch('/api/storefront');
+  const res = await fetch(buildApiUrl('/api/storefront'));
   return parseJsonOrThrow<StorefrontBundle>(res);
 }
 
@@ -51,7 +52,7 @@ export async function validateCouponCode(
   code: string,
   subtotal: number
 ): Promise<{ coupon: Coupon; discountAmount: number }> {
-  const res = await fetch('/api/coupons/validate', {
+  const res = await fetch(buildApiUrl('/api/coupons/validate'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code, subtotal }),
@@ -96,7 +97,7 @@ export async function verifyRazorpayPayment(payload: {
   razorpayPaymentId: string;
   razorpaySignature: string;
 }): Promise<{ verified: boolean; alreadyProcessed: boolean; order: Order }> {
-  const res = await fetch('/api/payments/razorpay/verify', {
+  const res = await fetch(buildApiUrl('/api/payments/razorpay/verify'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -105,7 +106,7 @@ export async function verifyRazorpayPayment(payload: {
 }
 
 export async function cancelRazorpayCheckout(orderId: string): Promise<void> {
-  await fetch('/api/payments/razorpay/cancel', {
+  await fetch(buildApiUrl('/api/payments/razorpay/cancel'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ orderId }),
@@ -120,7 +121,7 @@ export async function trackOrderPublicApi(
     code: code.trim().toUpperCase(),
     phone: phone.trim(),
   });
-  const res = await fetch(`/api/orders/track?${qs.toString()}`);
+  const res = await fetch(buildApiUrl(`/api/orders/track?${qs.toString()}`));
   const data = await parseJsonOrThrow<{ tracking: OrderTrackingInfo }>(res);
   return data.tracking;
 }

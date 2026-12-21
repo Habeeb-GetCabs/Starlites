@@ -10,6 +10,7 @@ import {
   Truck,
   Upload,
 } from 'lucide-react';
+import { resolveMediaUrl } from '../../services/apiConfig';
 import { updateAdminSettings, uploadAdminMedia } from '../../services/apiClient';
 import type { StoreSettings } from '../../types/store';
 
@@ -155,7 +156,7 @@ export const AdminPaymentSettingsTab: React.FC<AdminPaymentSettingsTabProps> = (
             {form.upiQrImageUrl ? (
               <div className="relative h-32 w-32 shrink-0 overflow-hidden rounded-2xl border border-[#DFC9D4] bg-white p-1.5">
                 <img
-                  src={form.upiQrImageUrl}
+                  src={resolveMediaUrl(form.upiQrImageUrl)}
                   alt="Store UPI QR Code"
                   className="h-full w-full object-contain"
                 />

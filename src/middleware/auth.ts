@@ -131,15 +131,27 @@ export const requireAuth = async (
     return;
   }
 
+  let decoded: DecodedIdToken;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    req.user = decoded;
-    req.dbUser = await syncFirebaseUser(decoded);
-    next();
+    decoded = await adminAuth.verifyIdToken(token);
   } catch (error) {
     console.error('Error verifying Firebase ID token:', error);
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+    return;
   }
+
+  req.user = decoded;
+  try {
+    req.dbUser = await syncFirebaseUser(decoded);
+  } catch (error) {
+    console.error('Database error while syncing signed-in user:', error);
+    res.status(503).json({
+      error:
+        'Database connection is currently unavailable on the server. Verify Cloud SQL is attached and SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME are configured.',
+    });
+    return;
+  }
+  next();
 };
 
 export const requireAdmin = async (

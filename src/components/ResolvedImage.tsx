@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { resolveAssetUrl } from '../data/assets';
+import { resolveMediaUrl } from '../services/apiConfig';
 import { getImageObjectUrl } from '../services/imageStorageService';
 import type { ProductImageRef } from '../types/store';
 
@@ -23,7 +24,7 @@ export const ResolvedImage: React.FC<ResolvedImageProps> = ({
     if (assetKey) return resolveAssetUrl(assetKey);
     if (!image) return null;
     if (image.source === 'asset') return resolveAssetUrl(image.assetKey);
-    if (image.source === 'url') return image.url ?? null;
+    if (image.source === 'url') return resolveMediaUrl(image.url) || null;
     return null;
   });
   const [hasError, setHasError] = useState(false);
@@ -48,7 +49,7 @@ export const ResolvedImage: React.FC<ResolvedImageProps> = ({
     }
 
     if (image.source === 'url') {
-      setResolvedSrc(image.url ?? null);
+      setResolvedSrc(resolveMediaUrl(image.url) || null);
       return;
     }
 

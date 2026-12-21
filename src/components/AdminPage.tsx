@@ -158,6 +158,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             Signed in as <strong>{authState.user.email}</strong>. Only authorized STARLITES
             CLOTHING administrators can access this portal.
           </p>
+          {authState.backendError && (
+            <p
+              data-testid="admin-auth-backend-error"
+              className="rounded-xl bg-[#FDF0F3] border border-[#E7B5C6] px-4 py-2.5 text-xs text-[#8C1D5E]"
+            >
+              {authState.backendError}
+            </p>
+          )}
           <div className="flex justify-center gap-3 pt-2">
             <button
               type="button"
@@ -235,9 +243,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         </div>
       </div>
 
-      {loadError && (
-        <div className="rounded-2xl border border-[#E7B5C6] bg-[#FDF0F3] px-4 py-3 text-xs text-[#8C1D5E]">
-          {loadError}
+      {(loadError || authState.backendError) && (
+        <div
+          data-testid="admin-backend-error"
+          className="rounded-2xl border border-[#E7B5C6] bg-[#FDF0F3] px-4 py-3 text-xs text-[#8C1D5E]"
+        >
+          {loadError || authState.backendError}
         </div>
       )}
 

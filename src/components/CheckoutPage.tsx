@@ -18,6 +18,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { resolveMediaUrl } from '../services/apiConfig';
 import {
   cancelRazorpayCheckout,
   prepareCheckout,
@@ -413,7 +414,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                   {settings?.upiQrImageUrl ? (
                     <img
-                      src={settings.upiQrImageUrl}
+                      src={resolveMediaUrl(settings.upiQrImageUrl)}
                       alt="Store UPI QR Code"
                       className="h-36 w-36 rounded-xl border border-[#DFB968] bg-white p-1.5 object-contain shrink-0"
                     />
@@ -842,7 +843,7 @@ export const CheckoutPage: React.FC<CheckoutPageProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                   {settings?.upiQrImageUrl ? (
                     <img
-                      src={settings.upiQrImageUrl}
+                      src={resolveMediaUrl(settings.upiQrImageUrl)}
                       alt="Store UPI QR Code"
                       className="h-32 w-32 rounded-xl border border-[#DFC9D4] bg-white p-1.5 object-contain shrink-0"
                     />

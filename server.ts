@@ -1,9 +1,9 @@
+import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import multer from 'multer';
-import * as dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   HttpError,
   adminDeleteBanner,
@@ -42,8 +42,6 @@ import {
   verifyRazorpayWebhookSignature,
 } from './src/lib/razorpay.ts';
 
-dotenv.config();
-
 const PORT = Number(process.env['PORT'] ?? 3000);
 const isProduction = process.env['NODE_ENV'] === 'production';
 
@@ -75,9 +73,58 @@ function handleRouteError(res: Response, err: unknown, fallbackMessage: string) 
   res.status(500).json({ error: fallbackMessage });
 }
 
+function buildAllowedOrigins(): Set<string> {
+  const allowed = new Set<string>(['https://starlitesnandhini.vercel.app']);
+  const extra = (process.env['ALLOWED_ORIGINS'] ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const item of extra) {
+    try {
+      allowed.add(new URL(item).origin);
+    } catch {
+      // Ignore malformed origin entries
+    }
+  }
+  const appUrl = (process.env['APP_URL'] ?? '').trim();
+  if (appUrl) {
+    try {
+      allowed.add(new URL(appUrl).origin);
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+  if (!isProduction) {
+    allowed.add('http://localhost:3000');
+    allowed.add('http://127.0.0.1:3000');
+  }
+  return allowed;
+}
+
 async function createApp() {
   const app = express();
   app.set('trust proxy', 1);
+
+  const allowedOrigins = buildAllowedOrigins();
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,X-Requested-With');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') {
+      if (origin && !allowedOrigins.has(origin)) {
+        res.status(403).end();
+        return;
+      }
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // Raw body webhook handler MUST be mounted BEFORE express.json()
   app.post(
@@ -172,6 +219,21 @@ async function createApp() {
       res.send(asset.buffer);
     } catch (err) {
       handleRouteError(res, err, 'Unable to load image asset.');
+    }
+  });
+
+  // ---------- Health Check ----------
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      res.json({ ok: true, service: 'starlites-api', database: 'ok' });
+    } catch (err) {
+      const pgErr = err as { code?: string; message?: string };
+      console.error('Health check DB failure:', {
+        code: pgErr?.code ?? 'UNKNOWN',
+        message: pgErr?.message ?? 'Database query failed',
+      });
+      res.status(503).json({ ok: false, service: 'starlites-api', database: 'error' });
     }
   });
 
