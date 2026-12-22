@@ -193,6 +193,12 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ page, settings, onNavigate
                 <p>
                   During online checkout, variant inventory is temporarily reserved for 15 minutes while payment is completed. Orders are confirmed upon COD placement or trusted server-side Razorpay signature verification.
                 </p>
+                <h2 className="pt-2 text-base font-semibold text-[#5A0D3F]">
+                  Governing Law and Jurisdiction
+                </h2>
+                <p>
+                  These Terms and Conditions shall be governed by and construed in accordance with the laws of India. Any disputes, claims, or legal proceedings arising out of or in connection with the use of this website, its products, services, or online payment transactions shall be subject to the jurisdiction of the competent courts in Tiruchirappalli (Trichy), Tamil Nadu, India, subject to applicable laws and regulations.
+                </p>
               </>
             )}
           </div>
