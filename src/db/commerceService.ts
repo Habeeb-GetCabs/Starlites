@@ -1411,7 +1411,16 @@ export async function adminUpsertProduct(payload: UpsertProductPayload): Promise
 
 export async function adminDeleteProduct(productId: string): Promise<void> {
   await ensureStoreSeeded();
-  await db.delete(products).where(eq(products.id, productId));
+  // Archive instead of deleting: keep variants and historical order references
+  // intact so the administrator can restore this same product after restocking.
+  const [archived] = await db
+    .update(products)
+    .set({ status: 'draft', updatedAt: new Date() })
+    .where(eq(products.id, productId))
+    .returning({ id: products.id });
+  if (!archived) {
+    throw new HttpError(404, 'Product not found.');
+  }
 }
 
 export async function adminUpsertCategory(payload: {
