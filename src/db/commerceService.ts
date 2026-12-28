@@ -557,7 +557,15 @@ export async function prepareCheckoutOrder(
 
     let subtotal = 0;
 
-    for (const reqItem of payload.items) {
+    // Acquire variant row locks in a stable order across all checkouts.
+    // This reduces deadlocks when two customers have overlapping multi-item carts.
+    const checkoutItems = [...payload.items].sort((a, b) =>
+      a.productId.localeCompare(b.productId) ||
+      a.size.localeCompare(b.size) ||
+      a.colorName.localeCompare(b.colorName)
+    );
+
+    for (const reqItem of checkoutItems) {
       const qty = Math.floor(Number(reqItem.quantity) || 0);
       if (qty <= 0) {
         throw new HttpError(400, 'Item quantity must be at least 1.');
