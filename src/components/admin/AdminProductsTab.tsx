@@ -91,7 +91,7 @@ function buildVariantsMatrix(
           colorName: color.name,
           colorHex: color.hex,
           sku: `${cleanSlug}-${size.replace(/\s+/g, '')}-${cleanColor}`,
-          stockQuantity: 10,
+          stockQuantity: 0,
           priceOverride: '',
           isActive: true,
         });
