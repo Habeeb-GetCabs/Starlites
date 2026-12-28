@@ -596,7 +596,31 @@ export async function prepareCheckoutOrder(
         );
       }
 
-      const alreadyReserved = reservedMap[variant.id] ?? 0;
+      // Re-read reservations after acquiring the variant row lock. A checkout
+      // may have waited for another transaction, so the map loaded before the
+      // lock can be stale under READ COMMITTED isolation.
+      const latestReservations = await tx
+        .select({
+          quantity: stockReservations.quantity,
+          expiresAt: stockReservations.expiresAt,
+        })
+        .from(stockReservations)
+        .where(
+          and(
+            eq(stockReservations.variantId, variant.id),
+            eq(stockReservations.status, 'active')
+          )
+        );
+      const committedReserved = latestReservations.reduce(
+        (total, reservation) =>
+          reservation.expiresAt >= new Date() ? total + reservation.quantity : total,
+        0
+      );
+      const alreadyReserved = Math.max(
+        committedReserved,
+        reservedMap[variant.id] ?? 0
+      );
+      reservedMap[variant.id] = alreadyReserved;
       const available = variant.stockQuantity - alreadyReserved;
       if (available < qty) {
         throw new HttpError(
