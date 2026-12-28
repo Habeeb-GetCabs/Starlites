@@ -91,7 +91,7 @@ function buildVariantsMatrix(
           colorName: color.name,
           colorHex: color.hex,
           sku: `${cleanSlug}-${size.replace(/\s+/g, '')}-${cleanColor}`,
-          stockQuantity: 10,
+          stockQuantity: 0,
           priceOverride: '',
           isActive: true,
         });
@@ -360,7 +360,7 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
     try {
       await deleteAdminProduct(product.id);
       await onReload();
-      setFeedback({ type: 'ok', text: `Deleted "${product.name}".` });
+      setFeedback({ type: 'ok', text: `Archived "${product.name}". Edit the draft and set it to Active to restore the same product after restocking.` });
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -924,7 +924,7 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
                       className="inline-flex items-center gap-1 rounded-full border border-[#E7B5C6] px-3 py-1.5 text-xs font-medium text-[#A81D63] hover:bg-[#FDF0F3]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      <span>Delete</span>
+                      <span>Archive</span>
                     </button>
                   </div>
                 </div>

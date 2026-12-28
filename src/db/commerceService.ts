@@ -557,7 +557,15 @@ export async function prepareCheckoutOrder(
 
     let subtotal = 0;
 
-    for (const reqItem of payload.items) {
+    // Acquire variant row locks in a stable order across all checkouts.
+    // This reduces deadlocks when two customers have overlapping multi-item carts.
+    const checkoutItems = [...payload.items].sort((a, b) =>
+      a.productId.localeCompare(b.productId) ||
+      a.size.localeCompare(b.size) ||
+      a.colorName.localeCompare(b.colorName)
+    );
+
+    for (const reqItem of checkoutItems) {
       const qty = Math.floor(Number(reqItem.quantity) || 0);
       if (qty <= 0) {
         throw new HttpError(400, 'Item quantity must be at least 1.');
@@ -596,7 +604,31 @@ export async function prepareCheckoutOrder(
         );
       }
 
-      const alreadyReserved = reservedMap[variant.id] ?? 0;
+      // Re-read reservations after acquiring the variant row lock. A checkout
+      // may have waited for another transaction, so the map loaded before the
+      // lock can be stale under READ COMMITTED isolation.
+      const latestReservations = await tx
+        .select({
+          quantity: stockReservations.quantity,
+          expiresAt: stockReservations.expiresAt,
+        })
+        .from(stockReservations)
+        .where(
+          and(
+            eq(stockReservations.variantId, variant.id),
+            eq(stockReservations.status, 'active')
+          )
+        );
+      const committedReserved = latestReservations.reduce(
+        (total, reservation) =>
+          reservation.expiresAt >= new Date() ? total + reservation.quantity : total,
+        0
+      );
+      const alreadyReserved = Math.max(
+        committedReserved,
+        reservedMap[variant.id] ?? 0
+      );
+      reservedMap[variant.id] = alreadyReserved;
       const available = variant.stockQuantity - alreadyReserved;
       if (available < qty) {
         throw new HttpError(
@@ -1387,7 +1419,16 @@ export async function adminUpsertProduct(payload: UpsertProductPayload): Promise
 
 export async function adminDeleteProduct(productId: string): Promise<void> {
   await ensureStoreSeeded();
-  await db.delete(products).where(eq(products.id, productId));
+  // Archive instead of deleting: keep variants and historical order references
+  // intact so the administrator can restore this same product after restocking.
+  const [archived] = await db
+    .update(products)
+    .set({ status: 'draft', updatedAt: new Date() })
+    .where(eq(products.id, productId))
+    .returning({ id: products.id });
+  if (!archived) {
+    throw new HttpError(404, 'Product not found.');
+  }
 }
 
 export async function adminUpsertCategory(payload: {
