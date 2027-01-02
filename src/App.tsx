@@ -3,7 +3,7 @@ import { AccountModal } from './components/AccountModal';
 import { AdminPage } from './components/AdminPage';
 import { CartDrawer } from './components/CartDrawer';
 import { CatalogPage } from './components/CatalogPage';
-import { CheckoutPage } from './components/CheckoutPage';
+import { WhatsAppCheckoutPage } from './components/WhatsAppCheckoutPage';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HomePage } from './components/HomePage';
@@ -385,13 +385,11 @@ export default function App() {
         )}
 
         {route.view === 'checkout' && (
-          <CheckoutPage
+          <WhatsAppCheckoutPage
             items={cartItems}
             productsById={productsById}
-            authState={authState}
             settings={settings}
             onClearCart={handleClearCart}
-            onRefreshStorefront={refreshStorefront}
             onNavigate={navigate}
           />
         )}
