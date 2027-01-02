@@ -72,7 +72,8 @@ export const WhatsAppCheckoutPage: React.FC<WhatsAppCheckoutPageProps> = ({
     ].filter(Boolean).join('\\n');
     const number = (settings?.whatsappNumber || settings?.supportPhone || '').replace(/\\D/g, '');
     if (!number) { setError('The store WhatsApp number has not been configured. Please contact the store.'); return; }
-    window.open(`https://wa.me/${number}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+    const whatsappWindow = window.open(`https://wa.me/${number}?text=${encodeURIComponent(message)}`, '_blank');
+    if (!whatsappWindow) { setError('Your browser blocked the WhatsApp window. Allow pop-ups and try again; your bag has been kept.'); return; }
     onClearCart();
   };
 
