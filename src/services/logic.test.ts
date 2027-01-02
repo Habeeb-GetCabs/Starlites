@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import {
+  buildPoolConfig,
+  extractSafeDbErrorInfo,
+  isTransientDbError,
+  resolveSqlHost,
+} from '../db/dbConfig.ts';
+import {
   verifyRazorpayCheckoutSignature,
   verifyRazorpayWebhookSignature,
 } from '../lib/razorpay.ts';
@@ -23,10 +29,21 @@ import {
   sortProducts,
 } from './catalogLogic.ts';
 import {
+  LOW_STOCK_THRESHOLD,
+  STOCK_ADJUSTMENT_REASONS,
+  classifyVariantStock,
+  computeAdjustedStock,
+  summarizeInventory,
+} from './inventoryLogic.ts';
+import {
+  ORDER_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUS_LABELS,
   buildCustomerTrackingWhatsAppUrl,
   buildOrderWhatsAppUrl,
+  buildProductEnquiryWhatsAppUrl,
+  buildWhatsAppBookingMessage,
+  buildWhatsAppBookingUrl,
   canCustomerCancelOrder,
   generateOrderCode,
   getEnabledPaymentMethods,
@@ -637,3 +654,324 @@ test('apiConfig normalizes backend URLs, resolves /api/media paths, rejects unsa
     'Request failed (500) at https://api.starlites.in/api/admin/products.'
   );
 });
+
+test('dbConfig resolves Cloud Run and local Cloud SQL sockets, preserves passwords, and unwraps Drizzle errors safely', () => {
+  const instance = 'project-ea0992c2-694d-4ef6-826:us-west1:ai-studio-870b427c';
+  const localPath = `/app/cloudsql/${instance}`;
+  const cloudRunPath = `/cloudsql/${instance}`;
+
+  const onlyLocalExists = (p: string) =>
+    p === localPath || p === `${localPath}/.s.PGSQL.5432`;
+  const onlyCloudRunExists = (p: string) =>
+    p === cloudRunPath || p === `${cloudRunPath}/.s.PGSQL.5432`;
+  const noneExist = () => false;
+
+  // Switches transparently between /app/cloudsql and /cloudsql based on what exists
+  assert.equal(resolveSqlHost(cloudRunPath, onlyLocalExists), localPath);
+  assert.equal(resolveSqlHost(localPath, onlyCloudRunExists), cloudRunPath);
+  assert.equal(resolveSqlHost(cloudRunPath, noneExist), cloudRunPath);
+
+  // Strips trailing slash and accidental /.s.PGSQL.5432 socket filename
+  assert.equal(resolveSqlHost(`${cloudRunPath}/.s.PGSQL.5432`, onlyCloudRunExists), cloudRunPath);
+  assert.equal(resolveSqlHost(`  ${localPath}///  `, onlyLocalExists), localPath);
+
+  // Converts bare instance connection name
+  assert.equal(resolveSqlHost(instance, onlyCloudRunExists), cloudRunPath);
+  assert.equal(resolveSqlHost(instance, onlyLocalExists), localPath);
+  assert.equal(resolveSqlHost(instance, noneExist), cloudRunPath);
+
+  // Unix socket disables pg-level TLS, preserves intentional password whitespace, tunes pool & keepAlive
+  const unixPool = buildPoolConfig(
+    {
+      SQL_HOST: localPath,
+      SQL_USER: 'ai_studio_app_user',
+      SQL_PASSWORD: '  secret with spaces  ',
+      SQL_DB_NAME: 'cloud_sql_development_database',
+    },
+    onlyCloudRunExists
+  );
+  assert.equal(unixPool.mode, 'unix_socket');
+  assert.equal(unixPool.config.host, cloudRunPath);
+  assert.equal(unixPool.config.password, '  secret with spaces  ');
+  assert.equal(unixPool.config.ssl, false);
+  assert.equal(unixPool.config.max, 5);
+  assert.equal(unixPool.config.idleTimeoutMillis, 15000);
+  assert.equal(unixPool.config.connectionTimeoutMillis, 20000);
+  assert.equal(unixPool.config.keepAlive, true);
+  assert.equal(unixPool.socketDirExists, true);
+  assert.equal(unixPool.socketFileExists, true);
+  assert.equal(unixPool.socketPathPrefix, '/cloudsql/');
+  assert.equal(unixPool.hasPgSslMode, false);
+  assert.deepEqual(unixPool.missingKeys, []);
+
+  // Missing env keys report names only, never values, and respect PG_POOL_MAX & PGSSLMODE flag
+  const missingPool = buildPoolConfig(
+    { SQL_HOST: cloudRunPath, PG_POOL_MAX: '8', PGSSLMODE: 'require' },
+    noneExist
+  );
+  assert.equal(missingPool.mode, 'unix_socket');
+  assert.equal(missingPool.config.max, 8);
+  assert.equal(missingPool.socketDirExists, false);
+  assert.equal(missingPool.socketFileExists, false);
+  assert.equal(missingPool.hasPgSslMode, true);
+  assert.deepEqual(missingPool.missingKeys, ['SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME']);
+
+  // DATABASE_URL fallback activates only when SQL_HOST is unset
+  const urlPool = buildPoolConfig(
+    { DATABASE_URL: 'postgresql://user:pass@db.example:5432/app' },
+    noneExist
+  );
+  assert.equal(urlPool.mode, 'database_url');
+  assert.equal(urlPool.config.connectionString, 'postgresql://user:pass@db.example:5432/app');
+  assert.deepEqual(urlPool.missingKeys, []);
+
+  // Unwraps DrizzleQueryError.cause with pg error code (non-transient auth error)
+  const pgAuthErr = Object.assign(
+    new Error('password authentication failed for user "ai_studio_app_user"'),
+    { code: '28P01' }
+  );
+  const drizzleErr = Object.assign(new Error('Failed query: SELECT 1'), { cause: pgAuthErr });
+  assert.deepEqual(extractSafeDbErrorInfo(drizzleErr), {
+    code: '28P01',
+    message: 'password authentication failed for user "ai_studio_app_user"',
+    transient: false,
+  });
+
+  // Preserves codeless Drizzle cause message ("Connection terminated unexpectedly") and flags transient
+  const terminatedCause = new Error('Connection terminated unexpectedly');
+  const drizzleTerminated = Object.assign(
+    new Error('Failed query: select count(*) from "store_settings"'),
+    { cause: terminatedCause }
+  );
+  assert.equal(isTransientDbError(drizzleTerminated), true);
+  assert.deepEqual(extractSafeDbErrorInfo(drizzleTerminated), {
+    code: 'UNKNOWN',
+    message: 'Failed query: select count(*) from "store_settings"',
+    causeName: 'Error',
+    causeMessage: 'Connection terminated unexpectedly',
+    transient: true,
+  });
+
+  // Unwraps AggregateError.errors[0] and preserves syscall
+  const enoentErr = Object.assign(
+    new Error('connect ENOENT /cloudsql/example/.s.PGSQL.5432'),
+    { code: 'ENOENT', syscall: 'connect' }
+  );
+  const aggErr = { message: 'All attempts failed', errors: [enoentErr] };
+  assert.deepEqual(extractSafeDbErrorInfo(aggErr), {
+    code: 'ENOENT',
+    message: 'connect ENOENT /cloudsql/example/.s.PGSQL.5432',
+    syscall: 'connect',
+    transient: false,
+  });
+
+  // Redacts credentials inside PostgreSQL URLs and flags ETIMEDOUT as transient
+  const urlErr = Object.assign(
+    new Error('failed connecting to postgresql://admin:supersecret@10.0.0.1:5432/prod'),
+    { code: 'ETIMEDOUT' }
+  );
+  assert.deepEqual(extractSafeDbErrorInfo(urlErr), {
+    code: 'ETIMEDOUT',
+    message: 'failed connecting to postgresql://[redacted]',
+    transient: true,
+  });
+});
+
+test('inventoryLogic validates exact/delta adjustments, prevents negatives, flags large reductions, and summarizes stock', () => {
+  assert.ok(STOCK_ADJUSTMENT_REASONS.includes('Physical shop sale'));
+  assert.equal(classifyVariantStock(0), 'out');
+  assert.equal(classifyVariantStock(LOW_STOCK_THRESHOLD), 'low');
+  assert.equal(classifyVariantStock(LOW_STOCK_THRESHOLD + 1), 'in');
+
+  // Delta decrease (small, no confirmation needed)
+  const smallDec = computeAdjustedStock({ currentStock: 12, mode: 'delta', value: -2 });
+  assert.equal(smallDec.valid, true);
+  assert.equal(smallDec.nextStock, 10);
+  assert.equal(smallDec.delta, -2);
+  assert.equal(smallDec.requiresConfirmation, false);
+
+  // Delta decrease >= 5 requires confirmation
+  const largeDec = computeAdjustedStock({ currentStock: 12, mode: 'delta', value: -5 });
+  assert.equal(largeDec.valid, true);
+  assert.equal(largeDec.nextStock, 7);
+  assert.equal(largeDec.delta, -5);
+  assert.equal(largeDec.requiresConfirmation, true);
+
+  // Dropping to zero requires confirmation
+  const toZero = computeAdjustedStock({ currentStock: 2, mode: 'set', value: 0 });
+  assert.equal(toZero.valid, true);
+  assert.equal(toZero.nextStock, 0);
+  assert.equal(toZero.requiresConfirmation, true);
+  assert.match(toZero.confirmationReason ?? '', /OUT OF STOCK/i);
+
+  // Negative & decimal rejected
+  assert.equal(computeAdjustedStock({ currentStock: 3, mode: 'delta', value: -4 }).valid, false);
+  assert.equal(computeAdjustedStock({ currentStock: 3, mode: 'set', value: -1 }).valid, false);
+  assert.equal(computeAdjustedStock({ currentStock: 3, mode: 'delta', value: 1.5 }).valid, false);
+  assert.equal(computeAdjustedStock({ currentStock: 3, mode: 'set', value: 200000 }).valid, false);
+
+  // Exact increase works without confirmation
+  const exactInc = computeAdjustedStock({ currentStock: 4, mode: 'set', value: 15 });
+  assert.equal(exactInc.valid, true);
+  assert.equal(exactInc.delta, 11);
+  assert.equal(exactInc.requiresConfirmation, false);
+
+  // Summary across active & archived products
+  const products: Product[] = [
+    makeProduct({
+      id: 'inv-1',
+      status: 'active',
+      variants: [
+        {
+          id: 1,
+          productId: 'inv-1',
+          size: 'S',
+          colorName: 'Plum',
+          colorHex: '#5A0D3F',
+          sku: 'INV1-S',
+          stockQuantity: 0,
+          availableStock: 0,
+          priceOverride: null,
+          isActive: true,
+        },
+        {
+          id: 2,
+          productId: 'inv-1',
+          size: 'M',
+          colorName: 'Plum',
+          colorHex: '#5A0D3F',
+          sku: 'INV1-M',
+          stockQuantity: 3,
+          availableStock: 3,
+          priceOverride: null,
+          isActive: true,
+        },
+        {
+          id: 3,
+          productId: 'inv-1',
+          size: 'L',
+          colorName: 'Plum',
+          colorHex: '#5A0D3F',
+          sku: 'INV1-L',
+          stockQuantity: 10,
+          availableStock: 10,
+          priceOverride: null,
+          isActive: true,
+        },
+      ],
+    }),
+    makeProduct({
+      id: 'inv-2',
+      status: 'draft',
+      variants: [
+        {
+          id: 4,
+          productId: 'inv-2',
+          size: 'M',
+          colorName: 'Ivory',
+          colorHex: '#FDFBF9',
+          sku: 'INV2-M',
+          stockQuantity: 7,
+          availableStock: 7,
+          priceOverride: null,
+          isActive: true,
+        },
+      ],
+    }),
+  ];
+
+  assert.deepEqual(summarizeInventory(products), {
+    totalProducts: 2,
+    activeProducts: 1,
+    archivedProducts: 1,
+    totalVariants: 4,
+    totalStockUnits: 20,
+    lowStockVariants: 1,
+    outOfStockVariants: 1,
+  });
+});
+
+test('orderLogic builds dynamic WhatsApp-first booking & product enquiry messages safely', () => {
+  assert.equal(ORDER_STATUS_LABELS.enquiry, 'Enquiry');
+  assert.equal(ORDER_STATUS_LABELS.processing, 'Processing');
+  assert.equal(ORDER_STATUS_LABELS.shipped, 'Dispatched');
+  assert.equal(canCustomerCancelOrder('enquiry'), true);
+  assert.equal(canCustomerCancelOrder('pending'), true);
+  assert.equal(canCustomerCancelOrder('processing'), false);
+
+  const msg = buildWhatsAppBookingMessage({
+    storeName: 'STARLITES CLOTHING',
+    customerName: 'Meera Sundar',
+    phone: '9876543210',
+    address: '24 Bharathidasan Salai',
+    city: 'Tiruchirappalli',
+    pincode: '620001',
+    notes: 'Deliver after 5 PM',
+    preferredPayment: 'cod',
+    couponCode: 'SHINE10',
+    discountAmount: 100,
+    subtotal: 1200,
+    estimatedShipping: 0,
+    estimatedTax: 0,
+    estimatedTotal: 1100,
+    items: [
+      {
+        productName: 'Rose Cotton Maxi Dress',
+        variantId: 42,
+        size: 'L',
+        colorName: 'Rose',
+        quantity: 2,
+        unitPrice: 600,
+        lineTotal: 1200,
+      },
+    ],
+  });
+
+  assert.ok(msg.includes('[Variant #42]'));
+  assert.ok(msg.includes('Unit Price: ₹600 | Line Total: ₹1,200'));
+  assert.ok(msg.includes('Coupon (SHINE10): -₹100'));
+  assert.ok(msg.includes('Estimated Shipping: FREE'));
+  assert.ok(msg.includes('*Estimated Total: ₹1,100*'));
+  assert.ok(msg.includes('Deliver after 5 PM'));
+  assert.ok(
+    msg.includes(
+      'Please confirm product availability, final delivery charges and order acceptance before payment.'
+    )
+  );
+
+  const bookingUrl = buildWhatsAppBookingUrl({
+    whatsappNumber: '9840012345',
+    customerName: 'Meera',
+    phone: '9876543210',
+    address: '24 Main St',
+    city: 'Trichy',
+    pincode: '620001',
+    subtotal: 600,
+    estimatedShipping: 79,
+    estimatedTotal: 679,
+    items: [
+      {
+        productName: 'Rose Cotton Maxi Dress',
+        variantId: 42,
+        size: 'L',
+        colorName: 'Rose',
+        quantity: 1,
+        unitPrice: 600,
+        lineTotal: 600,
+      },
+    ],
+  });
+  assert.ok(bookingUrl.startsWith('https://wa.me/919840012345?text='));
+
+  const enquiryUrl = buildProductEnquiryWhatsAppUrl({
+    whatsappNumber: '+91 90000 11111',
+    productName: 'Ivory Kurti Set',
+    variantId: 19,
+    size: 'XL',
+    colorName: 'Ivory',
+    unitPrice: 899,
+  });
+  assert.ok(enquiryUrl.startsWith('https://wa.me/919000011111?text='));
+  assert.ok(decodeURIComponent(enquiryUrl).includes('[Variant #19]'));
+});
+

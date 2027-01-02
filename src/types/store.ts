@@ -23,8 +23,10 @@ export type PaymentStatus =
   | 'cancelled';
 
 export type OrderStatus =
+  | 'enquiry'
   | 'pending'
   | 'confirmed'
+  | 'processing'
   | 'packed'
   | 'shipped'
   | 'delivered'
@@ -209,6 +211,7 @@ export interface Order {
   trackingUrl?: string;
   paymentReference?: string;
   adminNote?: string;
+  stockDeducted?: boolean;
   paidAt?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -297,3 +300,38 @@ export type AppRoute =
         | 'faq'
         | 'contact';
     };
+
+export type StockAdjustmentReason =
+  | 'Physical shop sale'
+  | 'New stock received'
+  | 'Damaged product'
+  | 'Return'
+  | 'Manual correction'
+  | 'Other';
+
+export interface StockAdjustmentRecord {
+  id: number;
+  productId: string;
+  productName: string;
+  variantId: number;
+  size: string;
+  colorName: string;
+  previousQuantity: number;
+  newQuantity: number;
+  quantityDelta: number;
+  reason: string;
+  note: string;
+  adminEmail: string;
+  adminUid: string;
+  createdAt: string;
+}
+
+export interface InventorySummary {
+  totalProducts: number;
+  activeProducts: number;
+  archivedProducts: number;
+  totalVariants: number;
+  totalStockUnits: number;
+  lowStockVariants: number;
+  outOfStockVariants: number;
+}

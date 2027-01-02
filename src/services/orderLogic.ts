@@ -31,10 +31,12 @@ export interface ConfigurablePaymentOption {
 }
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  enquiry: 'Enquiry',
   pending: 'Pending Confirmation',
   confirmed: 'Confirmed',
+  processing: 'Processing',
   packed: 'Packed',
-  shipped: 'Shipped',
+  shipped: 'Dispatched',
   delivered: 'Delivered',
   cancelled: 'Cancelled',
 };
@@ -197,7 +199,142 @@ export function validateCheckoutInput(input: CheckoutFormInput): CheckoutValidat
 }
 
 export function canCustomerCancelOrder(status: OrderStatus): boolean {
-  return status === 'pending';
+  return status === 'pending' || status === 'enquiry';
+}
+
+export interface WhatsAppBookingLine {
+  productName: string;
+  productId?: string;
+  variantId?: number | null;
+  size: string;
+  colorName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export function buildWhatsAppBookingMessage(params: {
+  storeName?: string;
+  customerName: string;
+  phone: string;
+  address: string;
+  city: string;
+  pincode: string;
+  notes?: string;
+  preferredPayment?: OrderPaymentMethod;
+  couponCode?: string;
+  discountAmount?: number;
+  subtotal: number;
+  estimatedShipping: number;
+  estimatedTax?: number;
+  estimatedTotal: number;
+  items: WhatsAppBookingLine[];
+}): string {
+  const storeTitle = params.storeName?.trim() || 'STARLITES CLOTHING';
+  const itemLines = params.items.map((item, idx) => {
+    const variantRef = item.variantId ? ` [Variant #${item.variantId}]` : '';
+    return [
+      `${idx + 1}. ${item.productName}${variantRef}`,
+      `   Size: ${item.size} | Colour: ${item.colorName} | Qty: ${item.quantity}`,
+      `   Unit Price: ₹${item.unitPrice.toLocaleString('en-IN')} | Line Total: ₹${item.lineTotal.toLocaleString('en-IN')}`,
+    ].join('\n');
+  });
+
+  const lines = [
+    `*${storeTitle} — ORDER REQUEST*`,
+    ``,
+    `*Customer Details:*`,
+    `Name: ${params.customerName.trim()}`,
+    `Mobile: ${params.phone.trim()}`,
+    `Address: ${params.address.trim()}`,
+    `City: ${params.city.trim()}`,
+    `PIN Code: ${params.pincode.trim()}`,
+    ``,
+    `*Selected Items:*`,
+    ...itemLines,
+    ``,
+    `*Price Summary (Estimate):*`,
+    `Subtotal: ₹${params.subtotal.toLocaleString('en-IN')}`,
+  ];
+
+  if (params.discountAmount && params.discountAmount > 0) {
+    lines.push(
+      `Coupon (${params.couponCode || 'Applied'}): -₹${params.discountAmount.toLocaleString('en-IN')}`
+    );
+  }
+
+  lines.push(
+    `Estimated Shipping: ${params.estimatedShipping === 0 ? 'FREE' : `₹${params.estimatedShipping.toLocaleString('en-IN')}`}`
+  );
+
+  if (params.estimatedTax && params.estimatedTax > 0) {
+    lines.push(`Estimated Tax: ₹${params.estimatedTax.toLocaleString('en-IN')}`);
+  }
+
+  lines.push(`*Estimated Total: ₹${params.estimatedTotal.toLocaleString('en-IN')}*`);
+
+  if (params.preferredPayment) {
+    lines.push(
+      `Preferred Payment: ${PAYMENT_METHOD_LABELS[params.preferredPayment] ?? params.preferredPayment}`
+    );
+  }
+
+  if (params.notes && params.notes.trim()) {
+    lines.push(``, `*Special Instructions:*`, params.notes.trim());
+  }
+
+  lines.push(
+    ``,
+    `Please confirm product availability, final delivery charges and order acceptance before payment.`
+  );
+
+  return lines.join('\n');
+}
+
+export function buildWhatsAppBookingUrl(params: {
+  whatsappNumber?: string;
+  storeName?: string;
+  customerName: string;
+  phone: string;
+  address: string;
+  city: string;
+  pincode: string;
+  notes?: string;
+  preferredPayment?: OrderPaymentMethod;
+  couponCode?: string;
+  discountAmount?: number;
+  subtotal: number;
+  estimatedShipping: number;
+  estimatedTax?: number;
+  estimatedTotal: number;
+  items: WhatsAppBookingLine[];
+}): string {
+  const targetNumber = formatWhatsAppPhone(params.whatsappNumber ?? '918807732182');
+  const message = buildWhatsAppBookingMessage(params);
+  return `https://wa.me/${targetNumber}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildProductEnquiryWhatsAppUrl(params: {
+  whatsappNumber?: string;
+  storeName?: string;
+  productName: string;
+  variantId?: number;
+  size?: string | null;
+  colorName?: string;
+  unitPrice: number;
+}): string {
+  const targetNumber = formatWhatsAppPhone(params.whatsappNumber ?? '918807732182');
+  const storeTitle = params.storeName?.trim() || 'STARLITES CLOTHING';
+  const details = [
+    `Hello ${storeTitle}! I would like to check availability for:`,
+    `*${params.productName}*${params.variantId ? ` [Variant #${params.variantId}]` : ''}`,
+    params.size ? `Size: ${params.size}` : null,
+    params.colorName ? `Colour: ${params.colorName}` : null,
+    `Listed Price: ₹${params.unitPrice.toLocaleString('en-IN')}`,
+    ``,
+    `Please confirm product availability, final delivery charges and order acceptance before payment.`,
+  ].filter(Boolean);
+  return `https://wa.me/${targetNumber}?text=${encodeURIComponent(details.join('\n'))}`;
 }
 
 export function buildOrderWhatsAppUrl(params: {

@@ -42,8 +42,10 @@ interface OrdersPageProps {
 }
 
 const STATUS_BADGE_STYLES: Record<OrderStatus, string> = {
+  enquiry: 'bg-[#F4EFF2] text-[#5A0D3F]',
   pending: 'bg-[#FDF4E6] text-[#8C5B12]',
   confirmed: 'bg-[#F8EEF2] text-[#5A0D3F]',
+  processing: 'bg-[#EFE8F6] text-[#46297A]',
   packed: 'bg-[#EDE9F7] text-[#46297A]',
   shipped: 'bg-[#E6F2FA] text-[#1A557D]',
   delivered: 'bg-[#EEF7F1] text-[#21593A]',

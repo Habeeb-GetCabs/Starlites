@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   Check,
   Edit3,
   ImagePlus,
@@ -12,6 +14,7 @@ import {
 import {
   deleteAdminProduct,
   saveAdminProduct,
+  updateAdminProductStatus,
   uploadAdminMedia,
 } from '../../services/apiClient';
 import { getCategoryLabel, getPrimaryImage } from '../../services/catalogLogic';
@@ -65,6 +68,53 @@ function buildSlug(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80);
+}
+
+async function compressImageForMobileUpload(file: File, maxDim = 1000): Promise<File> {
+  if (file.type === 'image/gif') return file;
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const { naturalWidth: w, naturalHeight: h } = img;
+      if (!w || !h) {
+        resolve(file);
+        return;
+      }
+      const scale = Math.min(1, maxDim / Math.max(w, h));
+      const targetW = Math.max(1, Math.round(w * scale));
+      const targetH = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file);
+            return;
+          }
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'product';
+          resolve(new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        0.82
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+    img.src = objectUrl;
+  });
 }
 
 function buildVariantsMatrix(
@@ -246,7 +296,8 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
       const files = Array.from(e.target.files);
       const uploaded: ProductImageRef[] = [];
       for (const file of files) {
-        const saved = await uploadAdminMedia(file);
+        const compressed = await compressImageForMobileUpload(file, 1000);
+        const saved = await uploadAdminMedia(compressed);
         uploaded.push({
           id: saved.id,
           source: 'url',
@@ -365,6 +416,30 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to delete product.',
+      });
+    } finally {
+      setBusyDeleteId(null);
+    }
+  };
+
+  const handleToggleArchive = async (product: Product) => {
+    const nextStatus: ProductStatus = product.status === 'draft' ? 'active' : 'draft';
+    setBusyDeleteId(product.id);
+    setFeedback(null);
+    try {
+      await updateAdminProductStatus(product.id, nextStatus);
+      await onReload();
+      setFeedback({
+        type: 'ok',
+        text:
+          nextStatus === 'draft'
+            ? `Archived "${product.name}" (hidden from storefront).`
+            : `Restored "${product.name}" back to storefront.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to update product status.',
       });
     } finally {
       setBusyDeleteId(null);
@@ -908,7 +983,7 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => setEditor(editorFromProduct(product))}
@@ -916,6 +991,24 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
                     >
                       <Edit3 className="h-3.5 w-3.5" />
                       <span>Edit &amp; Stock</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyDeleteId === product.id}
+                      onClick={() => handleToggleArchive(product)}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#DFB968] px-3 py-1.5 text-xs font-medium text-[#734A0E] hover:bg-[#FDF4E6] disabled:opacity-60"
+                    >
+                      {product.status === 'draft' ? (
+                        <>
+                          <ArchiveRestore className="h-3.5 w-3.5" />
+                          <span>Restore</span>
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="h-3.5 w-3.5" />
+                          <span>Archive</span>
+                        </>
+                      )}
                     </button>
                     <button
                       type="button"

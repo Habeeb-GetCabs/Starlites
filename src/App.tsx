@@ -205,9 +205,14 @@ export default function App() {
     [products]
   );
 
-  // Dynamic SEO document.title and Product JSON-LD
+  // Dynamic SEO document.title, meta description, canonical URL, and Product JSON-LD
   useEffect(() => {
+    const canonicalBase = 'https://starlites.in';
     let title = `${settings.storeName} — Together We Shine | Women's Fashion`;
+    let description =
+      'Shop curated women’s fashion, tops, two-piece & three-piece sets, nightwear, maternity wear, and maxi dresses at STARLITES CLOTHING, Tiruchirappalli. Order directly on WhatsApp.';
+    let canonicalUrl = `${canonicalBase}/`;
+
     if (route.view === 'shop') {
       const catName =
         route.category && route.category !== 'all'
@@ -218,19 +223,51 @@ export default function App() {
           ? 'Best Sellers'
           : 'All Collections';
       title = `${catName} | ${settings.storeName}`;
+      description = `Browse ${catName} from ${settings.storeName}. Check live sizes and order effortlessly on WhatsApp.`;
+      canonicalUrl =
+        route.category && route.category !== 'all'
+          ? `${canonicalBase}/#/category/${encodeURIComponent(route.category)}`
+          : `${canonicalBase}/#/shop`;
     } else if (route.view === 'product') {
       const prod = productsById[route.productId];
-      if (prod) title = `${prod.name} | ${settings.storeName}`;
+      if (prod) {
+        title = `${prod.name} | ${settings.storeName}`;
+        description = `${prod.description.slice(0, 140)} · ₹${prod.sellingPrice}. Confirm availability and order on WhatsApp.`.slice(
+          0,
+          160
+        );
+        canonicalUrl = `${canonicalBase}/#/product/${encodeURIComponent(prod.id)}`;
+      }
     } else if (route.view === 'checkout') {
-      title = `Checkout | ${settings.storeName}`;
+      title = `Order via WhatsApp | ${settings.storeName}`;
+      canonicalUrl = `${canonicalBase}/#/checkout`;
     } else if (route.view === 'orders') {
       title = `Orders & Tracking | ${settings.storeName}`;
+      canonicalUrl = `${canonicalBase}/#/orders`;
     } else if (route.view === 'admin') {
       title = `Store Admin | ${settings.storeName}`;
+      canonicalUrl = `${canonicalBase}/#/admin`;
     } else if (route.view === 'info') {
       title = `${route.page.replace('-', ' ').toUpperCase()} | ${settings.storeName}`;
+      canonicalUrl = `${canonicalBase}/#/info/${encodeURIComponent(route.page)}`;
     }
     document.title = title;
+
+    let metaDesc = document.querySelector('meta[name="description"]');
+    if (!metaDesc) {
+      metaDesc = document.createElement('meta');
+      metaDesc.setAttribute('name', 'description');
+      document.head.appendChild(metaDesc);
+    }
+    metaDesc.setAttribute('content', description);
+
+    let canonicalEl = document.querySelector('link[rel="canonical"]');
+    if (!canonicalEl) {
+      canonicalEl = document.createElement('link');
+      canonicalEl.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonicalEl);
+    }
+    canonicalEl.setAttribute('href', canonicalUrl);
 
     const existingJsonLd = document.getElementById('dynamic-product-jsonld');
     if (route.view === 'product' && productsById[route.productId]) {
@@ -240,6 +277,7 @@ export default function App() {
         '@type': 'Product',
         name: prod.name,
         description: prod.description,
+        url: canonicalUrl,
         category: getCategoryLabel(prod.category, categories),
         brand: {
           '@type': 'Brand',
@@ -247,6 +285,7 @@ export default function App() {
         },
         offers: {
           '@type': 'Offer',
+          url: canonicalUrl,
           priceCurrency: 'INR',
           price: prod.sellingPrice,
           availability:

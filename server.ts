@@ -3,14 +3,17 @@ import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import {
   HttpError,
+  adminAdjustVariantStock,
+  adminCreateManualOrder,
   adminDeleteBanner,
   adminDeleteCategory,
   adminDeleteCoupon,
   adminDeleteProduct,
   adminUpdateOrder,
+  adminUpdateProductStatus,
   adminUpdateStoreSettings,
   adminUpsertBanner,
   adminUpsertCategory,
@@ -22,6 +25,7 @@ import {
   getMediaAssetById,
   getStorefrontBundle,
   listOrdersForCustomer,
+  listStockAdjustments,
   markRazorpayWebhookFailed,
   prepareCheckoutOrder,
   releaseRazorpayReservation,
@@ -29,7 +33,14 @@ import {
   trackOrderPublic,
   validateCouponForSubtotal,
 } from './src/db/commerceService.ts';
-import { db } from './src/db/index.ts';
+import { extractSafeDbErrorInfo } from './src/db/dbConfig.ts';
+import {
+  checkDatabaseHealth,
+  closePool,
+  db,
+  getPoolStats,
+  withDbRetry,
+} from './src/db/index.ts';
 import { users } from './src/db/schema.ts';
 import {
   optionalAuth,
@@ -69,12 +80,19 @@ function handleRouteError(res: Response, err: unknown, fallbackMessage: string) 
     res.status(err.statusCode).json({ error: err.message });
     return;
   }
-  console.error(fallbackMessage, err);
+  console.error(fallbackMessage, {
+    ...extractSafeDbErrorInfo(err),
+    pool: getPoolStats(),
+  });
   res.status(500).json({ error: fallbackMessage });
 }
 
 function buildAllowedOrigins(): Set<string> {
-  const allowed = new Set<string>(['https://starlitesnandhini.vercel.app']);
+  const allowed = new Set<string>([
+    'https://starlites.in',
+    'https://www.starlites.in',
+    'https://starlitesnandhini.vercel.app',
+  ]);
   const extra = (process.env['ALLOWED_ORIGINS'] ?? '')
     .split(',')
     .map((s) => s.trim())
@@ -101,6 +119,47 @@ function buildAllowedOrigins(): Set<string> {
   return allowed;
 }
 
+const CLOUDFLARE_PAGES_ORIGIN_PATTERN = /^https:\/\/([a-z0-9-]+\.)?starlites\.pages\.dev$/i;
+
+function isAllowedCorsOrigin(origin: string, allowedOrigins: Set<string>): boolean {
+  if (allowedOrigins.has(origin)) return true;
+  return CLOUDFLARE_PAGES_ORIGIN_PATTERN.test(origin);
+}
+
+function createRateLimiter(options: { windowMs: number; max: number; keyPrefix: string }) {
+  const hits = new Map<string, number[]>();
+  return (req: Request, res: Response, next: express.NextFunction) => {
+    const now = Date.now();
+    const ip = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+    const key = `${options.keyPrefix}:${ip}`;
+    const cutoff = now - options.windowMs;
+    const recent = (hits.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= options.max) {
+      res.setHeader('Retry-After', String(Math.ceil(options.windowMs / 1000)));
+      res.status(429).json({
+        error: 'Too many requests. Please wait a moment and try again.',
+      });
+      return;
+    }
+    recent.push(now);
+    hits.set(key, recent);
+    // Bound map memory in long-running containers
+    if (hits.size > 2000) {
+      for (const [k, list] of hits.entries()) {
+        const filtered = list.filter((ts) => ts > cutoff);
+        if (filtered.length === 0) hits.delete(k);
+        else hits.set(k, filtered);
+      }
+    }
+    next();
+  };
+}
+
+const couponRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'coupon' });
+const trackOrderRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'track' });
+const stockAdjustRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'stock' });
+const manualOrderRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'manual-order' });
+
 async function createApp() {
   const app = express();
   app.set('trust proxy', 1);
@@ -108,7 +167,7 @@ async function createApp() {
   const allowedOrigins = buildAllowedOrigins();
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && allowedOrigins.has(origin)) {
+    if (origin && isAllowedCorsOrigin(origin, allowedOrigins)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
@@ -116,7 +175,7 @@ async function createApp() {
       res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') {
-      if (origin && !allowedOrigins.has(origin)) {
+      if (origin && !isAllowedCorsOrigin(origin, allowedOrigins)) {
         res.status(403).end();
         return;
       }
@@ -216,6 +275,7 @@ async function createApp() {
       }
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.send(asset.buffer);
     } catch (err) {
       handleRouteError(res, err, 'Unable to load image asset.');
@@ -225,13 +285,12 @@ async function createApp() {
   // ---------- Health Check ----------
   app.get('/api/health', async (_req: Request, res: Response) => {
     try {
-      await db.execute(sql`SELECT 1`);
+      await checkDatabaseHealth();
       res.json({ ok: true, service: 'starlites-api', database: 'ok' });
     } catch (err) {
-      const pgErr = err as { code?: string; message?: string };
       console.error('Health check DB failure:', {
-        code: pgErr?.code ?? 'UNKNOWN',
-        message: pgErr?.message ?? 'Database query failed',
+        ...extractSafeDbErrorInfo(err),
+        pool: getPoolStats(),
       });
       res.status(503).json({ ok: false, service: 'starlites-api', database: 'error' });
     }
@@ -240,14 +299,14 @@ async function createApp() {
   // ---------- Public Storefront APIs ----------
   app.get('/api/storefront', async (_req: Request, res: Response) => {
     try {
-      const data = await getStorefrontBundle(false);
+      const data = await withDbRetry('storefront_bundle', () => getStorefrontBundle(false));
       res.json(data);
     } catch (err) {
       handleRouteError(res, err, 'Unable to load store catalog.');
     }
   });
 
-  app.post('/api/coupons/validate', async (req: Request, res: Response) => {
+  app.post('/api/coupons/validate', couponRateLimiter, async (req: Request, res: Response) => {
     try {
       const code = String(req.body?.code ?? '');
       const subtotal = Math.max(0, Number(req.body?.subtotal ?? 0));
@@ -325,7 +384,7 @@ async function createApp() {
     }
   });
 
-  app.get('/api/orders/track', async (req: Request, res: Response) => {
+  app.get('/api/orders/track', trackOrderRateLimiter, async (req: Request, res: Response) => {
     try {
       const code = String(req.query['code'] ?? '');
       const phone = String(req.query['phone'] ?? '');
@@ -377,7 +436,11 @@ async function createApp() {
 
   app.get('/api/my/orders', requireAuth, async (req: AuthRequest, res: Response) => {
     try {
-      const rows = await listOrdersForCustomer(req.user!.uid, req.user!.email);
+      const rows = await listOrdersForCustomer(
+        req.user!.uid,
+        req.user!.email,
+        Boolean(req.user!.email_verified)
+      );
       res.json({ orders: rows });
     } catch (err) {
       handleRouteError(res, err, 'Unable to load your orders.');
@@ -397,7 +460,7 @@ async function createApp() {
   // ---------- Protected Admin APIs ----------
   app.get('/api/admin/bootstrap', requireAdmin, async (_req: AuthRequest, res: Response) => {
     try {
-      const data = await getAdminDashboardBootstrap();
+      const data = await withDbRetry('admin_bootstrap', () => getAdminDashboardBootstrap());
       res.json(data);
     } catch (err) {
       handleRouteError(res, err, 'Unable to load admin workspace.');
@@ -485,6 +548,76 @@ async function createApp() {
     }
   });
 
+  app.patch('/api/admin/products/:id/status', requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const status = String(req.body?.status ?? '') as 'active' | 'draft' | 'out_of_stock';
+      const result = await adminUpdateProductStatus(String(req.params['id']), status);
+      res.json({ product: result });
+    } catch (err) {
+      handleRouteError(res, err, 'Unable to update product status.');
+    }
+  });
+
+  app.patch(
+    '/api/admin/variants/:id/stock',
+    requireAdmin,
+    stockAdjustRateLimiter,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const variantId = Number(req.params['id']);
+        const body = req.body ?? {};
+        const result = await adminAdjustVariantStock({
+          variantId,
+          stockQuantity:
+            body.stockQuantity !== undefined ? Number(body.stockQuantity) : undefined,
+          delta: body.delta !== undefined ? Number(body.delta) : undefined,
+          expectedStock:
+            body.expectedStock !== undefined ? Number(body.expectedStock) : undefined,
+          reason: body.reason !== undefined ? String(body.reason) : undefined,
+          note: body.note !== undefined ? String(body.note) : undefined,
+          adminUid: req.user!.uid,
+          adminEmail: req.user!.email ?? '',
+        });
+        res.json(result);
+      } catch (err) {
+        handleRouteError(res, err, 'Unable to adjust variant stock.');
+      }
+    }
+  );
+
+  app.get('/api/admin/inventory/history', requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const variantIdParam = req.query['variantId'];
+      const productIdParam = req.query['productId'];
+      const limitParam = req.query['limit'];
+      const result = await listStockAdjustments({
+        variantId: variantIdParam ? Number(variantIdParam) : undefined,
+        productId: productIdParam ? String(productIdParam) : undefined,
+        limit: limitParam ? Number(limitParam) : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Unable to load inventory history.');
+    }
+  });
+
+  app.post(
+    '/api/admin/orders/manual',
+    requireAdmin,
+    manualOrderRateLimiter,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const order = await adminCreateManualOrder(req.body ?? {}, {
+          uid: req.user!.uid,
+          email: req.user!.email ?? '',
+        });
+        res.status(201).json({ order });
+      } catch (err) {
+        handleRouteError(res, err, 'Unable to record manual WhatsApp order.');
+      }
+    }
+  );
+
   app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
       const order = await adminUpdateOrder(String(req.params['id']), req.body ?? {});
@@ -563,6 +696,36 @@ async function createApp() {
     }
   });
 
+  // Ensure Multer upload errors & malformed JSON return clean JSON instead of HTML stack traces
+  app.use(
+    '/api',
+    (
+      err: unknown,
+      _req: Request,
+      res: Response,
+      next: express.NextFunction
+    ) => {
+      if (!err) {
+        next();
+        return;
+      }
+      if (err instanceof multer.MulterError) {
+        const message =
+          err.code === 'LIMIT_FILE_SIZE'
+            ? 'Image file exceeds the 5 MB limit.'
+            : err.message || 'Invalid image upload.';
+        res.status(400).json({ error: message });
+        return;
+      }
+      if (err instanceof SyntaxError && 'body' in err) {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'Invalid request.';
+      res.status(400).json({ error: message });
+    }
+  );
+
   // Dynamic SEO Sitemap (served cleanly alongside static robots.txt / sitemap.xml)
   app.get('/sitemap.xml', async (req: Request, res: Response) => {
     try {
@@ -605,9 +768,30 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`STARLITES CLOTHING server listening on http://0.0.0.0:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.info(`[server] Received ${signal}, draining connections...`);
+    server.close(async () => {
+      try {
+        await closePool();
+        console.info('[server] Database pool closed cleanly.');
+      } catch (err) {
+        console.error('[server] Error closing database pool:', extractSafeDbErrorInfo(err));
+      } finally {
+        process.exit(0);
+      }
+    });
+    setTimeout(() => process.exit(0), 10000).unref();
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 createApp();

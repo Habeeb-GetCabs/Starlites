@@ -1,5 +1,5 @@
 import { count } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, withDbRetry } from './index.ts';
 import {
   banners,
   categories,
@@ -26,7 +26,9 @@ export async function ensureStoreSeeded(): Promise<void> {
 
 async function runSeedIfEmpty(): Promise<void> {
   // Ensure default store settings row exists
-  const [settingsRow] = await db.select({ total: count() }).from(storeSettings);
+  const [settingsRow] = await withDbRetry('seed_count_store_settings', () =>
+    db.select({ total: count() }).from(storeSettings)
+  );
   if (Number(settingsRow?.total ?? 0) === 0) {
     await db
       .insert(storeSettings)
@@ -62,7 +64,9 @@ async function runSeedIfEmpty(): Promise<void> {
   }
 
   // Ensure categories exist
-  const [catCountRow] = await db.select({ total: count() }).from(categories);
+  const [catCountRow] = await withDbRetry('seed_count_categories', () =>
+    db.select({ total: count() }).from(categories)
+  );
   if (Number(catCountRow?.total ?? 0) === 0) {
     await db
       .insert(categories)
@@ -83,7 +87,9 @@ async function runSeedIfEmpty(): Promise<void> {
   }
 
   // Ensure products + variants + images exist
-  const [prodCountRow] = await db.select({ total: count() }).from(products);
+  const [prodCountRow] = await withDbRetry('seed_count_products', () =>
+    db.select({ total: count() }).from(products)
+  );
   if (Number(prodCountRow?.total ?? 0) === 0) {
     for (const p of SEED_PRODUCTS) {
       await db
@@ -155,7 +161,9 @@ async function runSeedIfEmpty(): Promise<void> {
   }
 
   // Ensure banners exist
-  const [bannerCountRow] = await db.select({ total: count() }).from(banners);
+  const [bannerCountRow] = await withDbRetry('seed_count_banners', () =>
+    db.select({ total: count() }).from(banners)
+  );
   if (Number(bannerCountRow?.total ?? 0) === 0) {
     await db.insert(banners).values([
       {
@@ -204,7 +212,9 @@ async function runSeedIfEmpty(): Promise<void> {
   }
 
   // Ensure starter coupons exist
-  const [couponCountRow] = await db.select({ total: count() }).from(coupons);
+  const [couponCountRow] = await withDbRetry('seed_count_coupons', () =>
+    db.select({ total: count() }).from(coupons)
+  );
   if (Number(couponCountRow?.total ?? 0) === 0) {
     await db
       .insert(coupons)

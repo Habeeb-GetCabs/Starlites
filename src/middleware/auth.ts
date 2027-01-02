@@ -2,7 +2,8 @@ import type { NextFunction, Request, Response } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { db } from '../db/index.ts';
+import { extractSafeDbErrorInfo } from '../db/dbConfig.ts';
+import { db, getPoolStats, withDbRetry } from '../db/index.ts';
 import { users } from '../db/schema.ts';
 
 const BOOTSTRAPPED_ADMIN_EMAILS = new Set(
@@ -47,7 +48,9 @@ export async function syncFirebaseUser(decoded: DecodedIdToken): Promise<AuthUse
   const shouldBootstrapAdmin =
     Boolean(decoded.email_verified) && isAllowlistedAdminEmail(email);
 
-  const [existing] = await db.select().from(users).where(eq(users.uid, decoded.uid)).limit(1);
+  const [existing] = await withDbRetry('auth_lookup_user', () =>
+    db.select().from(users).where(eq(users.uid, decoded.uid)).limit(1)
+  );
 
   if (existing) {
     const nextRole =
@@ -144,7 +147,10 @@ export const requireAuth = async (
   try {
     req.dbUser = await syncFirebaseUser(decoded);
   } catch (error) {
-    console.error('Database error while syncing signed-in user:', error);
+    console.error('Database error while syncing signed-in user:', {
+      ...extractSafeDbErrorInfo(error),
+      pool: getPoolStats(),
+    });
     res.status(503).json({
       error:
         'Database connection is currently unavailable on the server. Verify Cloud SQL is attached and SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME are configured.',

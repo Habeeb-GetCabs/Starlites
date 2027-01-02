@@ -5,7 +5,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: process.env.VERCEL ? '/' : './',
+    base: process.env.VERCEL || process.env.CF_PAGES ? '/' : './',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
+  SlidersHorizontal,
   Tag,
   Tags,
   Users,
@@ -22,9 +23,10 @@ import {
   signOutUser,
   type AuthSessionState,
 } from '../services/authService';
-import { formatINR } from '../services/pricingLogic';
+import { summarizeInventory } from '../services/inventoryLogic';
 import type { AppRoute } from '../types/store';
 import { AdminCatalogMarketingTab } from './admin/AdminCatalogMarketingTab';
+import { AdminInventoryTab } from './admin/AdminInventoryTab';
 import { AdminOrdersTab } from './admin/AdminOrdersTab';
 import { AdminPaymentSettingsTab } from './admin/AdminPaymentSettingsTab';
 import { AdminProductsTab } from './admin/AdminProductsTab';
@@ -32,6 +34,7 @@ import { AdminSettingsTab } from './admin/AdminSettingsTab';
 
 type AdminTab =
   | 'products'
+  | 'inventory'
   | 'categories'
   | 'orders'
   | 'payments'
@@ -187,12 +190,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     );
   }
 
-  const totalRevenue = (bootstrap?.orders ?? [])
-    .filter((o) => o.status !== 'cancelled')
-    .reduce((sum, o) => sum + o.grandTotal, 0);
+  const inventorySummary = summarizeInventory(bootstrap?.products ?? []);
+  const lowAndOutCount =
+    inventorySummary.lowStockVariants + inventorySummary.outOfStockVariants;
 
-  const tabs: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
+  const tabs: { id: AdminTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'products', label: 'Products', icon: <ShoppingBag className="h-3.5 w-3.5" /> },
+    {
+      id: 'inventory',
+      label: 'Inventory',
+      icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
+      badge: lowAndOutCount > 0 ? lowAndOutCount : undefined,
+    },
     { id: 'categories', label: 'Categories', icon: <Tags className="h-3.5 w-3.5" /> },
     { id: 'orders', label: 'Orders', icon: <Package className="h-3.5 w-3.5" /> },
     { id: 'payments', label: 'Payments', icon: <CreditCard className="h-3.5 w-3.5" /> },
@@ -218,7 +227,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             STARLITES Admin Console
           </h1>
           <p className="text-xs text-[#7A5B6B]">
-            Signed in as {authState.user.email} · Live Cloud SQL PostgreSQL
+            Signed in as {authState.user.email} · WhatsApp-First Commerce Console
           </p>
         </div>
 
@@ -257,34 +266,34 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-2xl bg-white p-4 border border-[#EFE3E9]">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A5B6B]">
-              Catalog Products
+              Total Stock
             </p>
             <p className="mt-1 font-serif text-2xl font-bold text-[#5A0D3F] tabular-nums">
-              {bootstrap.products.length}
+              {inventorySummary.totalStockUnits}
             </p>
           </div>
           <div className="rounded-2xl bg-white p-4 border border-[#EFE3E9]">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A5B6B]">
-              Total Orders
+              Low Stock
             </p>
-            <p className="mt-1 font-serif text-2xl font-bold text-[#5A0D3F] tabular-nums">
+            <p className="mt-1 font-serif text-2xl font-bold text-[#9B6B16] tabular-nums">
+              {lowAndOutCount}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white p-4 border border-[#EFE3E9]">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A5B6B]">
+              Recorded Orders
+            </p>
+            <p className="mt-1 font-serif text-2xl font-bold text-[#21593A] tabular-nums">
               {bootstrap.orders.length}
             </p>
           </div>
           <div className="rounded-2xl bg-white p-4 border border-[#EFE3E9]">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A5B6B]">
-              Order Volume
-            </p>
-            <p className="mt-1 font-serif text-2xl font-bold text-[#21593A] tabular-nums">
-              {formatINR(totalRevenue)}
-            </p>
-          </div>
-          <div className="rounded-2xl bg-white p-4 border border-[#EFE3E9]">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A5B6B]">
-              Customer Accounts
+              Catalog Products
             </p>
             <p className="mt-1 font-serif text-2xl font-bold text-[#5A0D3F] tabular-nums">
-              {bootstrap.customers.length}
+              {bootstrap.products.length}
             </p>
           </div>
         </div>
@@ -305,6 +314,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           >
             {tab.icon}
             <span>{tab.label}</span>
+            {tab.badge !== undefined && (
+              <span
+                className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                  activeTab === tab.id
+                    ? 'bg-white text-[#5A0D3F]'
+                    : 'bg-[#FDF4E6] text-[#8C5B12] border border-[#DFB968]'
+                }`}
+              >
+                {tab.badge}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -323,9 +343,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               onReload={handleReloadAll}
             />
           )}
+          {activeTab === 'inventory' && (
+            <AdminInventoryTab
+              products={bootstrap.products}
+              categories={bootstrap.categories}
+              onReload={handleReloadAll}
+            />
+          )}
           {activeTab === 'orders' && (
             <AdminOrdersTab
               orders={bootstrap.orders}
+              products={bootstrap.products}
               settings={bootstrap.settings}
               onReload={handleReloadAll}
             />

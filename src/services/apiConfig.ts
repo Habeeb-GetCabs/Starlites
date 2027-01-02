@@ -57,9 +57,14 @@ export function formatApiHttpError(
     return cleaned;
   }
   if (status === 404 && !normalizeApiBaseUrl(baseUrl)) {
-    const isExternalVercel =
-      typeof window !== 'undefined' &&
-      /\.vercel\.app$/i.test(window.location.hostname);
+    const host =
+      typeof window !== 'undefined' ? window.location.hostname : '';
+    const isExternalVercel = /\.vercel\.app$/i.test(host);
+    const isExternalCloudflare =
+      /\.pages\.dev$/i.test(host) || /(^|\.)starlites\.in$/i.test(host);
+    if (isExternalCloudflare) {
+      return `Request failed (404) at ${url}. This Cloudflare Pages deployment serves only the static frontend without an /api backend. Set VITE_API_BASE_URL to your deployed Google Cloud Run backend URL and redeploy.`;
+    }
     if (isExternalVercel) {
       return `Request failed (404) at ${url}. This Vercel deployment serves only the static frontend without an /api backend. Set VITE_API_BASE_URL to your deployed Google Cloud Run backend URL (or proxy /api/* to it) and redeploy.`;
     }

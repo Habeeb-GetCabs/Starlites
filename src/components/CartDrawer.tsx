@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Minus, Plus, ShoppingBag, Trash2, Truck, X } from 'lucide-react';
+import { MessageCircle, Minus, Plus, ShoppingBag, Trash2, Truck, X } from 'lucide-react';
 import { getPrimaryImage } from '../services/catalogLogic';
 import {
   calculateCartTotals,
@@ -267,10 +267,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 onClose();
                 onProceedToCheckout();
               }}
-              className="w-full rounded-full bg-[#5A0D3F] py-3.5 text-sm font-semibold text-white hover:bg-[#7A1554] transition-colors"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#5A0D3F] py-3.5 text-sm font-semibold text-white hover:bg-[#7A1554] transition-colors"
             >
-              Proceed to Checkout · {formatINR(totals.grandTotal)}
+              <MessageCircle className="h-4 w-4 text-[#DFC48A]" />
+              <span>Order via WhatsApp · {formatINR(totals.grandTotal)}</span>
             </button>
+            <p className="text-center text-[11px] text-[#7A5B6B]">
+              No login or online payment needed · Confirm availability on WhatsApp
+            </p>
           </div>
         )}
       </div>

@@ -256,6 +256,24 @@ export const paymentWebhookEvents = pgTable('payment_webhook_events', {
   processedAt: timestamp('processed_at').defaultNow().notNull(),
 });
 
+export const stockAdjustments = pgTable('stock_adjustments', {
+  id: serial('id').primaryKey(),
+  productId: text('product_id').notNull(),
+  variantId: integer('variant_id').references(() => productVariants.id, {
+    onDelete: 'set null',
+  }),
+  size: text('size').notNull().default(''),
+  colorName: text('color_name').notNull().default(''),
+  previousQuantity: integer('previous_quantity').notNull(),
+  newQuantity: integer('new_quantity').notNull(),
+  quantityDelta: integer('quantity_delta').notNull(),
+  reason: text('reason').notNull(),
+  note: text('note').notNull().default(''),
+  adminUid: text('admin_uid').notNull().default(''),
+  adminEmail: text('admin_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 // Relations
 export const categoriesRelations = relations(categories, ({ many }) => ({
   products: many(products),

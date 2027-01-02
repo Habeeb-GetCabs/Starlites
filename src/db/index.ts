@@ -1,90 +1,48 @@
-import fs from 'node:fs';
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool, type PoolConfig } from 'pg';
+import { Pool } from 'pg';
+import { buildPoolConfig, extractSafeDbErrorInfo, isTransientDbError } from './dbConfig.ts';
 import * as schema from './schema.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
 }
 
-const INSTANCE_NAME_PATTERN = /^[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]+$/i;
-
-function resolveSqlHost(rawHost?: string): string | undefined {
-  const host = (rawHost ?? '').trim();
-  if (!host) return undefined;
-
-  if (host.startsWith('/app/cloudsql/')) {
-    if (fs.existsSync(host)) return host;
-    const cloudRunPath = host.replace(/^\/app\/cloudsql\//, '/cloudsql/');
-    if (fs.existsSync(cloudRunPath)) return cloudRunPath;
-    return host;
-  }
-
-  if (host.startsWith('/cloudsql/')) {
-    if (fs.existsSync(host)) return host;
-    const localProxyPath = host.replace(/^\/cloudsql\//, '/app/cloudsql/');
-    if (fs.existsSync(localProxyPath)) return localProxyPath;
-    return host;
-  }
-
-  if (INSTANCE_NAME_PATTERN.test(host)) {
-    const cloudRunPath = `/cloudsql/${host}`;
-    if (fs.existsSync(cloudRunPath)) return cloudRunPath;
-    const localProxyPath = `/app/cloudsql/${host}`;
-    if (fs.existsSync(localProxyPath)) return localProxyPath;
-    return cloudRunPath;
-  }
-
-  return host;
-}
-
-function buildPoolConfig(): PoolConfig {
-  const databaseUrl = (process.env['DATABASE_URL'] ?? '').trim();
-  const rawHost = (process.env['SQL_HOST'] ?? '').trim();
-  const instanceName = (process.env['INSTANCE_CONNECTION_NAME'] ?? '').trim();
-
-  if (databaseUrl && !rawHost) {
-    return {
-      connectionString: databaseUrl,
-      max: 10,
-      connectionTimeoutMillis: 15000,
-    };
-  }
-
-  const host = resolveSqlHost(rawHost || instanceName);
-  const user = (process.env['SQL_USER'] ?? '').trim() || undefined;
-  const password = process.env['SQL_PASSWORD'];
-  const database = (process.env['SQL_DB_NAME'] ?? '').trim() || undefined;
-
-  const missingKeys = [
-    !host ? 'SQL_HOST' : null,
-    !user ? 'SQL_USER' : null,
-    !password ? 'SQL_PASSWORD' : null,
-    !database ? 'SQL_DB_NAME' : null,
-  ].filter(Boolean);
-
-  if (missingKeys.length > 0) {
-    console.warn(
-      `[db] Missing database environment variables: ${missingKeys.join(', ')}`
-    );
-  }
-
-  return {
-    host,
-    user,
-    password,
-    database,
-    max: 10,
-    connectionTimeoutMillis: 15000,
-  };
+export interface PoolStats {
+  totalCount: number;
+  idleCount: number;
+  waitingCount: number;
 }
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    global._postgresPool = new Pool(buildPoolConfig());
+    const resolved = buildPoolConfig();
+
+    console.info('[db] Initializing PostgreSQL pool', {
+      mode: resolved.mode,
+      ...(resolved.socketPathPrefix ? { socketPathPrefix: resolved.socketPathPrefix } : {}),
+      ...(resolved.socketDirExists !== undefined
+        ? { socketDirExists: resolved.socketDirExists }
+        : {}),
+      ...(resolved.socketFileExists !== undefined
+        ? { socketFileExists: resolved.socketFileExists }
+        : {}),
+      hasPgSslMode: resolved.hasPgSslMode,
+      max: resolved.config.max,
+      idleTimeoutMillis: resolved.config.idleTimeoutMillis,
+      connectionTimeoutMillis: resolved.config.connectionTimeoutMillis,
+      keepAlive: resolved.config.keepAlive,
+      sslDisabled: resolved.config.ssl === false,
+      missingEnvKeys: resolved.missingKeys,
+    });
+
+    global._postgresPool = new Pool(resolved.config);
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      console.error('[db] Idle SQL pool client error:', {
+        ...extractSafeDbErrorInfo(err),
+        pool: getPoolStats(),
+      });
     });
   }
   return global._postgresPool;
@@ -92,3 +50,50 @@ export const createPool = () => {
 
 export const pool = createPool();
 export const db = drizzle(pool, { schema });
+
+export function getPoolStats(): PoolStats {
+  return {
+    totalCount: pool.totalCount,
+    idleCount: pool.idleCount,
+    waitingCount: pool.waitingCount,
+  };
+}
+
+export async function withDbRetry<T>(
+  operationLabel: string,
+  fn: () => Promise<T>,
+  maxAttempts = 2
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const transient = isTransientDbError(err);
+      if (!transient || attempt >= maxAttempts) {
+        throw err;
+      }
+      console.warn(`[db] Transient DB error during ${operationLabel}; retrying (${attempt}/${maxAttempts})`, {
+        ...extractSafeDbErrorInfo(err),
+        pool: getPoolStats(),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+    }
+  }
+  throw lastError;
+}
+
+export async function checkDatabaseHealth(): Promise<void> {
+  await withDbRetry('health_check', async () => {
+    await db.execute(sql`SELECT 1`);
+  });
+}
+
+export async function closePool(): Promise<void> {
+  if (global._postgresPool) {
+    const activePool = global._postgresPool;
+    global._postgresPool = undefined;
+    await activePool.end();
+  }
+}

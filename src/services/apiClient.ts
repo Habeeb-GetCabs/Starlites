@@ -13,6 +13,7 @@ import type {
   Product,
   ProductSize,
   ProductStatus,
+  StockAdjustmentRecord,
   StoreSettings,
 } from '../types/store';
 
@@ -34,10 +35,17 @@ export interface AdminBootstrapData {
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-  const data = await res.json().catch(() => ({}));
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const isJson = contentType.includes('application/json');
+  const data = isJson ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
     throw new Error(
       formatApiHttpError(res.status, data?.error, res.url || '/api')
+    );
+  }
+  if (!isJson) {
+    throw new Error(
+      `API endpoint ${res.url || '/api'} returned ${contentType || 'non-JSON'} instead of JSON. Set VITE_API_BASE_URL to your deployed Google Cloud Run backend URL and redeploy.`
     );
   }
   return data as T;
@@ -295,3 +303,84 @@ export async function updateAdminSettings(
   const data = await parseJsonOrThrow<{ settings: StoreSettings }>(res);
   return data.settings;
 }
+
+export async function updateAdminProductStatus(
+  productId: string,
+  status: ProductStatus
+): Promise<{ id: string; status: ProductStatus }> {
+  const res = await authFetch(`/api/admin/products/${encodeURIComponent(productId)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+  const data = await parseJsonOrThrow<{ product: { id: string; status: ProductStatus } }>(res);
+  return data.product;
+}
+
+export async function adjustAdminVariantStock(
+  variantId: number,
+  payload: {
+    stockQuantity?: number;
+    delta?: number;
+    expectedStock?: number;
+    reason?: string;
+    note?: string;
+  }
+): Promise<{
+  variant: {
+    id: number;
+    productId: string;
+    productName: string;
+    size: string;
+    colorName: string;
+    previousStock: number;
+    stockQuantity: number;
+    delta: number;
+    updatedAt: string;
+  };
+  auditRecorded: boolean;
+}> {
+  const res = await authFetch(`/api/admin/variants/${encodeURIComponent(String(variantId))}/stock`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchAdminInventoryHistory(params?: {
+  variantId?: number;
+  productId?: string;
+  limit?: number;
+}): Promise<{ history: StockAdjustmentRecord[]; tableReady: boolean }> {
+  const qs = new URLSearchParams();
+  if (params?.variantId) qs.set('variantId', String(params.variantId));
+  if (params?.productId) qs.set('productId', params.productId);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await authFetch(`/api/admin/inventory/history${suffix}`);
+  return parseJsonOrThrow(res);
+}
+
+export async function createAdminManualOrder(payload: {
+  customerName: string;
+  phone: string;
+  address: string;
+  city: string;
+  pincode: string;
+  notes?: string;
+  paymentMethod?: OrderPaymentMethod;
+  paymentStatus?: PaymentStatus;
+  paymentReference?: string;
+  status?: OrderStatus;
+  shippingFee?: number;
+  discountAmount?: number;
+  adminNote?: string;
+  items: { variantId: number; quantity: number }[];
+}): Promise<Order> {
+  const res = await authFetch('/api/admin/orders/manual', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonOrThrow<{ order: Order }>(res);
+  return data.order;
+}
+

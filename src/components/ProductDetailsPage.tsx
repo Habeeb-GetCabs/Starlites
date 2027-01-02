@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   Heart,
+  MessageCircle,
   Minus,
   Plus,
   RotateCcw,
@@ -10,6 +11,7 @@ import {
   ShoppingBag,
   Truck,
 } from 'lucide-react';
+import { buildProductEnquiryWhatsAppUrl } from '../services/orderLogic';
 import {
   CATEGORIES,
   getAvailableStockForSelection,
@@ -451,6 +453,24 @@ export const ProductDetailsPage: React.FC<ProductDetailsPageProps> = ({
                 <span>{isWishlisted ? 'Wishlisted' : 'Add to Wishlist'}</span>
               </button>
             </div>
+
+            <a
+              href={buildProductEnquiryWhatsAppUrl({
+                whatsappNumber: settings?.whatsappNumber,
+                storeName: settings?.storeName,
+                productName: product.name,
+                variantId: selectedVariant?.id,
+                size: selectedSize,
+                colorName: activeColor.name,
+                unitPrice: effectivePrice,
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[#C59B48]/70 bg-[#FBF6EA] py-3 px-5 text-xs font-semibold text-[#5A0D3F] hover:bg-[#F5EBD3] transition-colors"
+            >
+              <MessageCircle className="h-4 w-4 text-[#21593A]" />
+              <span>Ask Availability / Enquire on WhatsApp</span>
+            </a>
           </div>
 
           {/* Fabric & Care + Assurances */}

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { and, asc, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { extractSafeDbErrorInfo } from './dbConfig.ts';
+import { db, getPoolStats } from './index.ts';
 import {
   banners,
   categories,
@@ -12,11 +13,16 @@ import {
   productImages,
   productVariants,
   products,
+  stockAdjustments,
   stockReservations,
   storeSettings,
   users,
 } from './schema.ts';
 import { ensureStoreSeeded } from './seed.ts';
+import {
+  computeAdjustedStock,
+  STOCK_ADJUSTMENT_REASONS,
+} from '../services/inventoryLogic.ts';
 import {
   evaluateCouponDiscount,
 } from '../services/pricingLogic.ts';
@@ -47,6 +53,7 @@ import type {
   ProductSize,
   ProductStatus,
   ProductVariant,
+  StockAdjustmentRecord,
   StoreSettings,
 } from '../types/store.ts';
 import type { AuthUserRecord } from '../middleware/auth.ts';
@@ -299,6 +306,7 @@ function mapOrder(
     trackingNumber: row.trackingNumber,
     trackingUrl: row.trackingUrl,
     adminNote: row.adminNote,
+    stockDeducted: row.stockDeducted,
     paidAt: row.paidAt ? row.paidAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -384,7 +392,10 @@ export async function getStorefrontBundle(includeDrafts = false): Promise<{
       settings: mapSettings(settingsRow),
     };
   } catch (error) {
-    console.error('Database failed to load storefront bundle:', error);
+    console.error('Database failed to load storefront bundle:', {
+      ...extractSafeDbErrorInfo(error),
+      pool: getPoolStats(),
+    });
     throw new Error('Unable to load store catalog right now.', { cause: error });
   }
 }
@@ -452,13 +463,78 @@ const VALID_PAYMENT_STATUSES = new Set<PaymentStatus>([
 ]);
 
 const VALID_ORDER_STATUSES = new Set<OrderStatus>([
+  'enquiry',
   'pending',
   'confirmed',
+  'processing',
   'packed',
   'shipped',
   'delivered',
   'cancelled',
 ]);
+
+const STOCK_DEDUCTING_ORDER_STATUSES = new Set<OrderStatus>([
+  'confirmed',
+  'processing',
+  'packed',
+  'shipped',
+  'delivered',
+]);
+
+function isMissingRelationError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let i = 0; i < 4; i++) {
+    if (!cur || typeof cur !== 'object') break;
+    const obj = cur as { code?: unknown; message?: unknown; cause?: unknown };
+    if (obj.code === '42P01') return true;
+    if (typeof obj.message === 'string' && /relation .* does not exist/i.test(obj.message)) {
+      return true;
+    }
+    cur = obj.cause;
+  }
+  return false;
+}
+
+async function tryRecordStockAdjustmentTx(
+  tx: Pick<typeof db, 'insert' | 'execute'>,
+  entry: {
+    productId: string;
+    variantId: number;
+    size: string;
+    colorName: string;
+    previousQuantity: number;
+    newQuantity: number;
+    reason: string;
+    note?: string;
+    adminUid?: string;
+    adminEmail?: string;
+  }
+): Promise<boolean> {
+  try {
+    await tx.execute(sql`SAVEPOINT sp_stock_audit`);
+    await tx.insert(stockAdjustments).values({
+      productId: entry.productId,
+      variantId: entry.variantId,
+      size: entry.size,
+      colorName: entry.colorName,
+      previousQuantity: entry.previousQuantity,
+      newQuantity: entry.newQuantity,
+      quantityDelta: entry.newQuantity - entry.previousQuantity,
+      reason: entry.reason.slice(0, 120),
+      note: (entry.note ?? '').trim().slice(0, 400),
+      adminUid: (entry.adminUid ?? '').slice(0, 128),
+      adminEmail: (entry.adminEmail ?? '').slice(0, 160),
+    });
+    await tx.execute(sql`RELEASE SAVEPOINT sp_stock_audit`);
+    return true;
+  } catch (err) {
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT sp_stock_audit`).catch(() => {});
+    if (isMissingRelationError(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
 
 export async function prepareCheckoutOrder(
   payload: PrepareCheckoutPayload,
@@ -1081,11 +1157,16 @@ export async function trackOrderPublic(
   };
 }
 
-export async function listOrdersForCustomer(uid: string, email?: string | null): Promise<Order[]> {
+export async function listOrdersForCustomer(
+  uid: string,
+  email?: string | null,
+  emailVerified = false
+): Promise<Order[]> {
   await ensureStoreSeeded();
-  const condition = email
-    ? or(eq(orders.customerUid, uid), eq(orders.customerEmail, email))
-    : eq(orders.customerUid, uid);
+  const condition =
+    email && emailVerified
+      ? or(eq(orders.customerUid, uid), eq(orders.customerEmail, email))
+      : eq(orders.customerUid, uid);
 
   const orderRows = await db
     .select()
@@ -1125,8 +1206,8 @@ export async function cancelOrderByCustomer(
     if (!orderRow || orderRow.customerUid !== uid) {
       throw new HttpError(404, 'Order not found for your account.');
     }
-    if (orderRow.status !== 'pending') {
-      throw new HttpError(400, 'Only orders awaiting confirmation can be cancelled online.');
+    if (orderRow.status !== 'pending' && orderRow.status !== 'enquiry') {
+      throw new HttpError(400, 'Only enquiries or orders awaiting confirmation can be cancelled online.');
     }
 
     const items = await tx
@@ -1537,8 +1618,17 @@ export async function adminUpdateOrder(
       .from(orderItems)
       .where(eq(orderItems.orderId, existing.id));
 
+    // Confirm pending manual payment orders automatically once admin verifies receipt of funds ('paid')
+    const resolvedStatus: OrderStatus =
+      updates.status !== undefined
+        ? updates.status
+        : updates.paymentStatus === 'paid' &&
+          (existing.status === 'pending' || existing.status === 'enquiry')
+        ? 'confirmed'
+        : (existing.status as OrderStatus);
+
     let nextStockDeducted = existing.stockDeducted;
-    if (updates.status === 'cancelled' && existing.status !== 'cancelled') {
+    if (resolvedStatus === 'cancelled' && existing.status !== 'cancelled') {
       await tx
         .update(stockReservations)
         .set({ status: 'released' })
@@ -1548,31 +1638,85 @@ export async function adminUpdateOrder(
       if (existing.stockDeducted) {
         for (const item of items) {
           if (item.variantId) {
-            await tx
-              .update(productVariants)
-              .set({
-                stockQuantity: sql`${productVariants.stockQuantity} + ${item.quantity}`,
-                updatedAt: new Date(),
-              })
-              .where(eq(productVariants.id, item.variantId));
+            const [lockedVariant] = await tx
+              .select()
+              .from(productVariants)
+              .where(eq(productVariants.id, item.variantId))
+              .for('update');
+            if (lockedVariant) {
+              const nextQty = lockedVariant.stockQuantity + item.quantity;
+              await tx
+                .update(productVariants)
+                .set({
+                  stockQuantity: nextQty,
+                  updatedAt: new Date(),
+                })
+                .where(eq(productVariants.id, item.variantId));
+              await tryRecordStockAdjustmentTx(tx, {
+                productId: item.productId,
+                variantId: lockedVariant.id,
+                size: lockedVariant.size,
+                colorName: lockedVariant.colorName,
+                previousQuantity: lockedVariant.stockQuantity,
+                newQuantity: nextQty,
+                reason: 'Return',
+                note: `Order ${existing.orderCode} cancelled — stock restored`,
+              });
+            }
           }
         }
         nextStockDeducted = false;
       }
+    } else if (
+      STOCK_DEDUCTING_ORDER_STATUSES.has(resolvedStatus) &&
+      !existing.stockDeducted
+    ) {
+      // Transitioning from enquiry/pending -> confirmed/processing/dispatched deducts stock atomically
+      const reservedMap = await getActiveReservedByVariant(tx);
+      for (const item of items) {
+        if (!item.variantId) continue;
+        const [lockedVariant] = await tx
+          .select()
+          .from(productVariants)
+          .where(eq(productVariants.id, item.variantId))
+          .for('update');
+        if (!lockedVariant) {
+          throw new HttpError(409, `Variant for "${item.productName}" no longer exists.`);
+        }
+        const reserved = reservedMap[lockedVariant.id] ?? 0;
+        const available = lockedVariant.stockQuantity - reserved;
+        if (available < item.quantity) {
+          throw new HttpError(
+            409,
+            `Insufficient stock for ${item.productName} (${item.size}, ${item.colorName}): ${Math.max(0, available)} available, ${item.quantity} needed.`
+          );
+        }
+        const nextQty = lockedVariant.stockQuantity - item.quantity;
+        await tx
+          .update(productVariants)
+          .set({
+            stockQuantity: nextQty,
+            updatedAt: new Date(),
+          })
+          .where(eq(productVariants.id, lockedVariant.id));
+        await tryRecordStockAdjustmentTx(tx, {
+          productId: item.productId,
+          variantId: lockedVariant.id,
+          size: lockedVariant.size,
+          colorName: lockedVariant.colorName,
+          previousQuantity: lockedVariant.stockQuantity,
+          newQuantity: nextQty,
+          reason: 'Manual correction',
+          note: `Order ${existing.orderCode} confirmed`,
+        });
+      }
+      nextStockDeducted = true;
     }
-
-    // Confirm pending manual payment orders automatically once admin verifies receipt of funds ('paid')
-    const resolvedStatus: OrderStatus =
-      updates.status !== undefined
-        ? updates.status
-        : updates.paymentStatus === 'paid' && existing.status === 'pending'
-        ? 'confirmed'
-        : (existing.status as OrderStatus);
 
     const resolvedPaymentStatus: PaymentStatus =
       updates.paymentStatus !== undefined
         ? updates.paymentStatus
-        : updates.status === 'cancelled' &&
+        : resolvedStatus === 'cancelled' &&
           (existing.paymentStatus === 'pending' || existing.paymentStatus === 'pending_verification')
         ? 'cancelled'
         : (existing.paymentStatus as PaymentStatus);
@@ -1812,4 +1956,419 @@ export async function getMediaAssetById(
     mimeType: row.mimeType,
     buffer: Buffer.from(row.dataBase64, 'base64'),
   };
+}
+
+// ---------- Inventory Quick Stock Adjustment & Audit History ----------
+
+const ALLOWED_REASONS_SET = new Set<string>(STOCK_ADJUSTMENT_REASONS);
+
+export async function adminAdjustVariantStock(params: {
+  variantId: number;
+  stockQuantity?: number;
+  delta?: number;
+  expectedStock?: number;
+  reason?: string;
+  note?: string;
+  adminUid: string;
+  adminEmail: string;
+}): Promise<{
+  variant: {
+    id: number;
+    productId: string;
+    productName: string;
+    size: string;
+    colorName: string;
+    previousStock: number;
+    stockQuantity: number;
+    delta: number;
+    updatedAt: string;
+  };
+  auditRecorded: boolean;
+}> {
+  if (!Number.isInteger(params.variantId) || params.variantId <= 0) {
+    throw new HttpError(400, 'Invalid variant ID.');
+  }
+
+  const hasExact = params.stockQuantity !== undefined;
+  const hasDelta = params.delta !== undefined;
+  if (!hasExact && !hasDelta) {
+    throw new HttpError(400, 'Provide either stockQuantity or delta.');
+  }
+
+  const rawReason = (params.reason ?? 'Manual correction').trim();
+  const reason = ALLOWED_REASONS_SET.has(rawReason) ? rawReason : 'Other';
+  const note = (params.note ?? '').trim().slice(0, 400);
+
+  return db.transaction(async (tx) => {
+    const [variant] = await tx
+      .select()
+      .from(productVariants)
+      .where(eq(productVariants.id, params.variantId))
+      .for('update');
+
+    if (!variant) {
+      throw new HttpError(404, 'Product variant not found.');
+    }
+
+    if (
+      params.expectedStock !== undefined &&
+      Number.isInteger(params.expectedStock) &&
+      variant.stockQuantity !== params.expectedStock
+    ) {
+      throw new HttpError(
+        409,
+        `Stock changed in another session (expected ${params.expectedStock}, current is ${variant.stockQuantity}). Refresh and try again.`
+      );
+    }
+
+    const computed = computeAdjustedStock({
+      currentStock: variant.stockQuantity,
+      mode: hasExact ? 'set' : 'delta',
+      value: hasExact ? Number(params.stockQuantity) : Number(params.delta),
+    });
+
+    if (!computed.valid) {
+      throw new HttpError(400, computed.error ?? 'Invalid stock quantity.');
+    }
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(productVariants)
+      .set({
+        stockQuantity: computed.nextStock,
+        updatedAt: now,
+      })
+      .where(eq(productVariants.id, variant.id))
+      .returning();
+
+    const [prod] = await tx
+      .select({ name: products.name })
+      .from(products)
+      .where(eq(products.id, variant.productId))
+      .limit(1);
+
+    const auditRecorded = await tryRecordStockAdjustmentTx(tx, {
+      productId: variant.productId,
+      variantId: variant.id,
+      size: variant.size,
+      colorName: variant.colorName,
+      previousQuantity: variant.stockQuantity,
+      newQuantity: computed.nextStock,
+      reason,
+      note: note || (rawReason && rawReason !== reason ? rawReason : ''),
+      adminUid: params.adminUid,
+      adminEmail: params.adminEmail,
+    });
+
+    return {
+      variant: {
+        id: updated.id,
+        productId: updated.productId,
+        productName: prod?.name ?? updated.productId,
+        size: updated.size,
+        colorName: updated.colorName,
+        previousStock: variant.stockQuantity,
+        stockQuantity: updated.stockQuantity,
+        delta: computed.delta,
+        updatedAt: updated.updatedAt.toISOString(),
+      },
+      auditRecorded,
+    };
+  });
+}
+
+export async function listStockAdjustments(params?: {
+  variantId?: number;
+  productId?: string;
+  limit?: number;
+}): Promise<{ history: StockAdjustmentRecord[]; tableReady: boolean }> {
+  const safeLimit = Math.min(Math.max(Number(params?.limit) || 60, 1), 200);
+  try {
+    const conditions = [];
+    if (params?.variantId && Number.isInteger(params.variantId) && params.variantId > 0) {
+      conditions.push(eq(stockAdjustments.variantId, params.variantId));
+    }
+    if (params?.productId && params.productId.trim()) {
+      conditions.push(eq(stockAdjustments.productId, params.productId.trim()));
+    }
+
+    const rows = conditions.length > 0
+      ? await db
+          .select()
+          .from(stockAdjustments)
+          .where(and(...conditions))
+          .orderBy(desc(stockAdjustments.createdAt), desc(stockAdjustments.id))
+          .limit(safeLimit)
+      : await db
+          .select()
+          .from(stockAdjustments)
+          .orderBy(desc(stockAdjustments.createdAt), desc(stockAdjustments.id))
+          .limit(safeLimit);
+
+    const productIds = Array.from(new Set(rows.map((r) => r.productId)));
+    const prodRows = productIds.length > 0
+      ? await db
+          .select({ id: products.id, name: products.name })
+          .from(products)
+          .where(inArray(products.id, productIds))
+      : [];
+    const prodNameMap = new Map(prodRows.map((p) => [p.id, p.name]));
+
+    return {
+      tableReady: true,
+      history: rows.map((r) => ({
+        id: r.id,
+        productId: r.productId,
+        productName: prodNameMap.get(r.productId) ?? r.productId,
+        variantId: r.variantId ?? 0,
+        size: r.size,
+        colorName: r.colorName,
+        previousQuantity: r.previousQuantity,
+        newQuantity: r.newQuantity,
+        quantityDelta: r.quantityDelta,
+        reason: r.reason,
+        note: r.note,
+        adminEmail: r.adminEmail,
+        adminUid: r.adminUid,
+        createdAt: r.createdAt.toISOString(),
+      })),
+    };
+  } catch (err) {
+    if (isMissingRelationError(err)) {
+      return { history: [], tableReady: false };
+    }
+    throw err;
+  }
+}
+
+export async function adminUpdateProductStatus(
+  productId: string,
+  status: ProductStatus
+): Promise<{ id: string; status: ProductStatus }> {
+  if (!['active', 'draft', 'out_of_stock'].includes(status)) {
+    throw new HttpError(400, 'Invalid product status.');
+  }
+  const [updated] = await db
+    .update(products)
+    .set({ status, updatedAt: new Date() })
+    .where(eq(products.id, productId))
+    .returning({ id: products.id, status: products.status });
+  if (!updated) {
+    throw new HttpError(404, 'Product not found.');
+  }
+  return { id: updated.id, status: updated.status as ProductStatus };
+}
+
+export interface ManualOrderPayload {
+  customerName: string;
+  phone: string;
+  address: string;
+  city: string;
+  pincode: string;
+  notes?: string;
+  paymentMethod?: OrderPaymentMethod;
+  paymentStatus?: PaymentStatus;
+  paymentReference?: string;
+  status?: OrderStatus;
+  shippingFee?: number;
+  discountAmount?: number;
+  adminNote?: string;
+  items: {
+    variantId: number;
+    quantity: number;
+  }[];
+}
+
+export async function adminCreateManualOrder(
+  payload: ManualOrderPayload,
+  admin: { uid: string; email: string }
+): Promise<Order> {
+  await ensureStoreSeeded();
+
+  const status: OrderStatus = payload.status && VALID_ORDER_STATUSES.has(payload.status)
+    ? payload.status
+    : 'enquiry';
+  const paymentMethod: OrderPaymentMethod =
+    payload.paymentMethod && VALID_PAYMENT_METHODS.has(payload.paymentMethod)
+      ? payload.paymentMethod
+      : 'cod';
+  const paymentStatus: PaymentStatus =
+    payload.paymentStatus && VALID_PAYMENT_STATUSES.has(payload.paymentStatus)
+      ? payload.paymentStatus
+      : paymentMethod === 'cod'
+      ? 'pending'
+      : 'pending_verification';
+
+  if (!Array.isArray(payload.items) || payload.items.length === 0) {
+    throw new HttpError(400, 'Please add at least one product variant to record an order.');
+  }
+
+  const name = (payload.customerName ?? '').trim();
+  const phone = normalizeIndianPhone(payload.phone ?? '');
+  if (name.length < 2) {
+    throw new HttpError(400, 'Customer name is required.');
+  }
+  if (phone.length < 10) {
+    throw new HttpError(400, 'A valid 10-digit customer mobile number is required.');
+  }
+
+  const shouldDeductStock = STOCK_DEDUCTING_ORDER_STATUSES.has(status);
+
+  return db.transaction(async (tx) => {
+    const reservedMap = await getActiveReservedByVariant(tx);
+    const resolvedLines: {
+      productId: string;
+      variantId: number;
+      productName: string;
+      size: string;
+      colorName: string;
+      colorHex: string;
+      unitPrice: number;
+      quantity: number;
+      lineTotal: number;
+      previousStock: number;
+    }[] = [];
+
+    let subtotal = 0;
+    let totalUnits = 0;
+
+    for (const reqItem of payload.items) {
+      const variantId = Number(reqItem.variantId);
+      const qty = Math.floor(Number(reqItem.quantity) || 0);
+      if (!Number.isInteger(variantId) || variantId <= 0 || qty <= 0) {
+        throw new HttpError(400, 'Each order item requires a valid variant and quantity >= 1.');
+      }
+
+      const [variant] = await tx
+        .select()
+        .from(productVariants)
+        .where(eq(productVariants.id, variantId))
+        .for('update');
+      if (!variant) {
+        throw new HttpError(404, `Variant #${variantId} not found.`);
+      }
+
+      const [prod] = await tx
+        .select()
+        .from(products)
+        .where(eq(products.id, variant.productId))
+        .limit(1);
+      if (!prod) {
+        throw new HttpError(404, `Product for variant #${variantId} not found.`);
+      }
+
+      if (shouldDeductStock) {
+        const reserved = reservedMap[variant.id] ?? 0;
+        const available = variant.stockQuantity - reserved;
+        if (available < qty) {
+          throw new HttpError(
+            409,
+            `Insufficient stock for ${prod.name} (${variant.size}, ${variant.colorName}): ${Math.max(0, available)} available, ${qty} needed.`
+          );
+        }
+      }
+
+      const unitPrice =
+        variant.priceOverride && variant.priceOverride > 0
+          ? variant.priceOverride
+          : prod.salePrice;
+      const lineTotal = unitPrice * qty;
+      subtotal += lineTotal;
+      totalUnits += qty;
+
+      resolvedLines.push({
+        productId: prod.id,
+        variantId: variant.id,
+        productName: prod.name,
+        size: variant.size,
+        colorName: variant.colorName,
+        colorHex: variant.colorHex,
+        unitPrice,
+        quantity: qty,
+        lineTotal,
+        previousStock: variant.stockQuantity,
+      });
+    }
+
+    const discountAmount = Math.max(0, Math.min(subtotal, Math.round(Number(payload.discountAmount) || 0)));
+    const shippingFee = Math.max(0, Math.round(Number(payload.shippingFee) || 0));
+    const grandTotal = Math.max(0, subtotal - discountAmount + shippingFee);
+
+    const orderId = crypto.randomUUID();
+    const orderCode = generateOrderCode();
+
+    const [insertedOrder] = await tx
+      .insert(orders)
+      .values({
+        id: orderId,
+        orderCode,
+        isGuest: true,
+        customerName: name.slice(0, 120),
+        phone,
+        address: (payload.address ?? 'WhatsApp Order').trim().slice(0, 400) || 'WhatsApp Order',
+        city: (payload.city ?? '').trim().slice(0, 100) || 'Tiruchirappalli',
+        pincode: (payload.pincode ?? '').trim().slice(0, 12) || '620001',
+        notes: (payload.notes ?? '').trim().slice(0, 400),
+        paymentMethod,
+        paymentStatus,
+        paymentReference: (payload.paymentReference ?? '').trim().slice(0, 120),
+        status,
+        discountAmount,
+        itemCount: totalUnits,
+        subtotal,
+        shippingFee,
+        taxAmount: 0,
+        grandTotal,
+        adminNote: (payload.adminNote ?? 'Manually recorded WhatsApp order').trim().slice(0, 500),
+        stockDeducted: shouldDeductStock,
+        paidAt: paymentStatus === 'paid' ? new Date() : null,
+      })
+      .returning();
+
+    const insertedItems = await tx
+      .insert(orderItems)
+      .values(
+        resolvedLines.map((l) => ({
+          orderId,
+          productId: l.productId,
+          variantId: l.variantId,
+          productName: l.productName,
+          size: l.size,
+          colorName: l.colorName,
+          colorHex: l.colorHex,
+          unitPrice: l.unitPrice,
+          quantity: l.quantity,
+          lineTotal: l.lineTotal,
+        }))
+      )
+      .returning();
+
+    if (shouldDeductStock) {
+      for (const line of resolvedLines) {
+        const nextQty = Math.max(0, line.previousStock - line.quantity);
+        await tx
+          .update(productVariants)
+          .set({
+            stockQuantity: nextQty,
+            updatedAt: new Date(),
+          })
+          .where(eq(productVariants.id, line.variantId));
+
+        await tryRecordStockAdjustmentTx(tx, {
+          productId: line.productId,
+          variantId: line.variantId,
+          size: line.size,
+          colorName: line.colorName,
+          previousQuantity: line.previousStock,
+          newQuantity: nextQty,
+          reason: 'Manual correction',
+          note: `WhatsApp order ${orderCode} confirmed`,
+          adminUid: admin.uid,
+          adminEmail: admin.email,
+        });
+      }
+    }
+
+    return mapOrder(insertedOrder, insertedItems);
+  });
 }
